@@ -12,6 +12,8 @@ import {
 } from "../relationModel";
 import {
   ALL_TRADE_SKILL,
+  DEFAULT_PRIORITY,
+  isPriority,
   LYNVO_PANELS,
   LYNVO_PANELS_ID,
   LYNVO_PANELS_VISIBLE_FALLBACK,
@@ -20,8 +22,9 @@ import {
   LynvoTaskRelation,
   LynvoTaskRelationType,
   LynvoTaskView,
+  normalizePriority,
 } from "../types";
-import type { LynvoView } from "../types";
+import type { LynvoView, Priority } from "../types";
 import {
   findMarkerLineIndex,
   formatAssigneeRef,
@@ -37,6 +40,7 @@ import {
   resolveRelationTarget,
 } from "./TodoTracker";
 import type { TodoBodyChecklistItem, TodoCommentPayload } from "./TodoTracker";
+import { LynvoLog } from "../logging";
 
 /** State of a promoted task's link to its in-code TODO comment. */
 type CodeLinkState = "synced" | "diverged" | "broken";
@@ -163,8 +167,10 @@ const asRelationType = (value: unknown): LynvoTaskRelationType | undefined =>
     ? value
     : undefined;
 
-const asPriority = (value: unknown): "low" | "medium" | "high" | undefined =>
-  value === "low" || value === "medium" || value === "high" ? value : undefined;
+// Coerce the value to a Priority. Normalizes the legacy 3.0.0 synonyms to
+// the 3.1.0 vocabulary; anything else falls back to the default priority.
+const asPriority = (value: unknown): Priority =>
+  typeof value === "string" ? normalizePriority(value) : DEFAULT_PRIORITY;
 
 const asResolution = (value: unknown): "local" | "remote" | undefined =>
   value === "local" || value === "remote" ? value : undefined;
@@ -1269,6 +1275,10 @@ export class LynvoPanel {
             if (!taskId || !title) {
               return;
             }
+            if (!isPriority(message.priority as string)) {
+              LynvoLog.error("LynvoPanel : editTask : the priority provided is not a valid priority.");
+              return;
+            }
             const board = await DataManager.loadBoard();
             const task = board?.tasks[taskId];
             if (!task) {
@@ -1276,7 +1286,7 @@ export class LynvoPanel {
             }
 
             const labelIds = asStringArray(message.labelIds) || [];
-            const priority = asPriority(message.priority) || "medium";
+            const priority = message.priority as Priority;
             const dueDate = asNumber(message.dueDate);
             // The edit form sends the FULL desired checklist and relations
             // (existing items keep their id, new items have none)
@@ -1295,7 +1305,7 @@ export class LynvoPanel {
               task.title !== title ||
               task.description !== description ||
               JSON.stringify(task.labelIds || []) !== JSON.stringify(labelIds) ||
-              (task.priority || "medium") !== priority ||
+              task.priority !== priority ||
               (task.dueDate ?? null) !== (dueDate ?? null);
 
             const checklistDiff = diffChecklist(task.checklist || [], effectiveChecklist);
@@ -1548,6 +1558,14 @@ export class LynvoPanel {
             LynvoPanel.refreshDataAndScheduleSync();
             return;
           }
+          case "setTaskPriority": {
+            const taskId = asString(message.taskId);
+            if (!taskId) { return; }
+            if (!isPriority(message.priority as string)) { return; }
+            await DataManager.updateTaskPriority(taskId, message.priority as Priority);
+            LynvoPanel.refreshDataAndScheduleSync();
+            return;
+          }
           case "clearDayTasks": {
             const day = asNumber(message.day);
             if (day === undefined) {
@@ -1673,6 +1691,45 @@ export class LynvoPanel {
             }
             vscode.window.showInformationMessage(
               t("Removed {0} due date(s). The task(s) are now in the Tray.", pastDueTasks.length),
+            );
+            LynvoPanel.refreshDataAndScheduleSync();
+            return;
+          }
+          case "clearPriorityTasks": {
+            // Delete every task that has the given (normalized) priority.
+            // Used by the Broom button of the Eisenhower panel.
+            if (!isPriority(message.priority as string)) {
+              LynvoLog.error("LynvoPanel : clearPriorityTasks : the priority provided is not a valid priority.");
+              return;
+            }
+            const priority = message.priority as Priority;
+            const board = await DataManager.loadBoard();
+            if (!board) {
+              return;
+            }
+            const tasksInPriority = Object.values(board.tasks).filter(
+              (task) => task.priority === priority,
+            );
+            if (tasksInPriority.length === 0) {
+              vscode.window.showInformationMessage(
+                t("No task with {0} priority to remove.", t(priority)),
+              );
+              return;
+            }
+            const removeLabel = t("Remove all tasks");
+            const confirmClear = await vscode.window.showWarningMessage(
+              t("Remove all {0} task(s) with {1} priority?", tasksInPriority.length, t(priority)),
+              { modal: true },
+              removeLabel,
+            );
+            if (confirmClear !== removeLabel) {
+              return;
+            }
+            for (const task of tasksInPriority) {
+              await deleteTaskWithCodeCleanup(task.id);
+            }
+            vscode.window.showInformationMessage(
+              t("Removed {0} task(s) with {1} priority.", tasksInPriority.length, t(priority)),
             );
             LynvoPanel.refreshDataAndScheduleSync();
             return;

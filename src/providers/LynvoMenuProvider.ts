@@ -35,13 +35,19 @@ export class LynvoMenuProvider
       label: "Open Table",
       command: "lynvo.openTable",
       tooltip: "Open the table view of the tasks",
-      icon: "table",
+      icon: "split-vertical",
     },
     {
       label: "Open Calendar",
       command: "lynvo.openCalendar",
       tooltip: "Open the calendar view of the tasks",
       icon: "calendar",
+    },
+    {
+      label: "Open Eisenhower",
+      command: "lynvo.openEisenhower",
+      tooltip: "Open the Eisenhower matrix view of the tasks (priorities)",
+      icon: "layout",
     },
     {
       label: "Open Activity",

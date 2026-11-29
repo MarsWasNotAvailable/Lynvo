@@ -44,7 +44,7 @@ All board data lives in `.vscode/lynvo/` within the workspace root:
 
 ```typescript
 interface LynvoBoard {
-  version: string;              // "3.0.0"
+  version: string;              // "3.1.0"
   columns: Record<string, LynvoColumn>;
   tasks: Record<string, LynvoTask>;
   labels?: Record<string, LynvoLabel>;      // Optional — filled with defaults on load
@@ -83,7 +83,7 @@ interface LynvoTask {
   updatedAt: number;                   // Unix timestamp in milliseconds
   position?: number;                   // Order within the column (defaults to createdAt)
   labelIds?: string[];                 // Array of label IDs from board.json labels
-  priority?: "low" | "medium" | "high";
+  priority: "urgent" | "important" | "normal" | "optional";  // required (guaranteed on load); new terms as of schema 3.1.0, the legacy "high"/"medium"/"low" values are read as synonyms from "important" to "optional"
   dueDate?: number;                    // Unix timestamp in milliseconds
   codeReference?: {                    // Link to source code location
     filePath: string;                  // Relative path from workspace root
@@ -169,6 +169,7 @@ Anything else would be wrapped with quotes : “...” .
 | `task_deleted` | Task removed |
 | `duedate_updated` | Task's due date set or changed (Calendar day-cell drop), shown as `{task} ::: date` |
 | `duedate_deleted` | Task's due date cleared (dropped onto the Tray cell, or via the overdue nudge), shown as `{task}` |
+| `priority_updated` | Task's priority changed (Eisenhower quadrant drop), shown as `{task} ::: priority` |
 | `link_added` | Task's code TODO marker/reference added, shown as `{task}` (filePath stored in `metadata`) |
 | `link_removed` | Task's code TODO marker/reference removed (task stays on the board) |
 | `column_created` | New board column added |
@@ -370,7 +371,7 @@ The extension fills missing fields on load via `ensureBoardIntegrity()`. You can
 |---|---|
 | `position` | `createdAt` timestamp |
 | `labelIds` | `[]` (empty array) |
-| `priority` | `"medium"` |
+| `priority` | `"normal"` |
 | `checklist` | `[]` (empty array) |
 | `relations` | `[]` (empty array) |
 | `createdBy` | unset (means anonymous) |
@@ -390,6 +391,7 @@ If a task's `status` references a deleted column, it is reassigned to the leftmo
 | `lynvo.openBoard` | Open the Kanban board webview |
 | `lynvo.openTable` | Open the table view webview |
 | `lynvo.openCalendar` | Open the calendar view webview |
+| `lynvo.openEisenhower` | Open the Eisenhower matrix view webview |
 | `lynvo.openActivity` | Open the activity feed webview |
 | `lynvo.openConflicts` | Open the conflict center webview |
 | `lynvo.openLabels` | Open the labels manager webview |
@@ -427,7 +429,7 @@ Write to `.vscode/lynvo/tasks/{taskId}.json`:
   "updatedAt": 1716300000000,
   "position": 1716300000000,
   "labelIds": ["feat"],
-  "priority": "high",
+  "priority": "important",
   "dueDate": 1716904800000,
   "codeReference": {
     "filePath": "src/auth/login.ts",
@@ -572,11 +574,14 @@ code blocks with language hint
 
 ## Priority Guidelines
 
+Since schema 3.1.0 the vocabulary is `urgent` > `important` > `normal` > `optional`. The legacy 3.0.0 values `high`/`medium`/`low` are still readable: they are synonyms of `important`/`normal`/`optional` (the board is normalized on load, and the UI always renders the 3.1.0 display names). Use the new vocabulary for any new or edited data.
+
 | Priority | Color | When to Use |
 |---|---|---|
-| `high` | `#f85149` (red) | Blocking issues, critical bugs, user-requested features with deadlines |
-| `medium` | `#d29922` (yellow) | Standard features, improvements, non-blocking bugs |
-| `low` | `#3fb950` (green) | Nice-to-have features, refactoring, documentation |
+| `urgent` | `#b71c1c` (dark red) | Time-pressing emergencies: production outages, security incidents, release blockers with a hard deadline |
+| `important` | `#f85149` (red) | Blocking issues, critical bugs, user-requested features with deadlines (was `high`) |
+| `normal` | `#d29922` (yellow) | Standard features, improvements, non-blocking bugs (was `medium`; the default) |
+| `optional` | `#3fb950` (green) | Nice-to-have features, refactoring, documentation (was `low`) |
 
 ## Task Relations
 
@@ -694,7 +699,7 @@ Field policy:
 | `title` | Prefer the non-empty, non-placeholder, more specific title. If both are useful, choose the clearer title that mentions the concrete subsystem or action. |
 | `description` | Prefer the value that is a strict superset. If both contain unique information, synthesize both with headings `Local notes` and `Remote notes`, preserving all non-duplicate content. |
 | `status` | Choose the furthest valid workflow stage by column position, preferring done-like columns when one side is done-like. If the chosen status does not exist, use the other valid status; if neither exists, use the leftmost column. |
-| `priority` | Choose the higher urgency using `high > medium > low`. If one value is invalid, use the valid value; if both are invalid, use `medium`. |
+| `priority` | Choose the higher urgency using `urgent > important > normal > optional` (the legacy `high`/`medium`/`low` values read as `important`/`normal`/`optional`). If one value is invalid, use the valid value; if both are invalid, use `normal`. |
 | `dueDate` | Choose the earlier non-null numeric due date. If one side is null or invalid, use the valid date; if both are null or invalid, clear `dueDate`. |
 
 General rule: non-empty beats empty when the field policy does not decide. Do not invent unsupported fields, unsupported conflict types, or a new activity type for conflict resolution.
@@ -716,13 +721,14 @@ General rule: non-empty beats empty when the field policy does not decide. Do no
 
 ## Webview Views
 
-The extension provides 8 panels accessible via the toolbar tabs (which ones are shown is controlled by the `lynvo.visiblePanels` setting):
+The extension provides 9 panels accessible via the toolbar tabs (which ones are shown is controlled by the `lynvo.visiblePanels` setting):
 
 | Panel | Purpose |
 |---|---|
 | `board` | Kanban board with drag-and-drop, inline editing, checklists, relations |
 | `table` | Spreadsheet-like task overview with sortable columns |
 | `calendar` | Day-grid calendar of task due dates, with a task list for the selected day or day range |
+| `eisenhower` | 2x2 priority quadrant (Eisenhower matrix), with a task list for the selected priority |
 | `activity` | Chronological feed of all board changes |
 | `conflicts` | Sync conflict resolution UI with diff view |
 | `insights` | Project metrics (total, completed, rate, overdue, stale, in-progress) |
@@ -756,6 +762,15 @@ The extension provides 8 panels accessible via the toolbar tabs (which ones are 
 - **Broom** (remove all): deletes every task of the selection — or of the Tray when cell #0 is selected — with a confirmation prompt
 - Task cards render exactly as on the Board (collapsed / normal / full, cycled by the shared Eye button; the preference persists per user)
 
+### Eisenhower View Features
+- Split layout (~70/30): a 2x2 priority quadrant on the left, a scrollable task list for the selected priority on the right
+- Each quadrant cell shows the priority name (colored) and a centered count badge with the (filtered) task count at that priority; the selected cell is outlined
+- **Filters**: search, label, and status (column) filters are shared with the Board and Calendar panels; the quadrant is the priority selector, so there is no priority dropdown here; cell badges reflect the filtered counts, not the absolute ones
+- **Add task**: the priority is prefilled with the selected quadrant; the new task lands in the first backlog column (neither a progression nor a completion column)
+- **Drag-and-drop**: dropping a task card on a quadrant cell sets its priority to that cell's priority (`priority_updated`)
+- **Broom** (remove all): deletes every task at the selected priority — across all columns — with a confirmation prompt
+- Task cards render exactly as on the Board (collapsed / normal / full, cycled by the shared Eye button; the preference persists per user)
+
 ## VS Code Commands Reference
 
 | Command | Title | Context |
@@ -767,6 +782,7 @@ The extension provides 8 panels accessible via the toolbar tabs (which ones are 
 | `lynvo.openInsights` | Lynvo: Open Insights View | Activity bar menu, Command Palette |
 | `lynvo.openTable` | Lynvo: Open Table View | Activity bar menu, Command Palette |
 | `lynvo.openCalendar` | Lynvo: Open Calendar View | Activity bar menu, Command Palette |
+| `lynvo.openEisenhower` | Lynvo: Open Eisenhower | Activity bar menu, Command Palette |
 | `lynvo.openActivity` | Lynvo: Open Activity Feed | Activity bar menu, Command Palette |
 | `lynvo.openConflicts` | Lynvo: Open Conflict Center | Activity bar menu, Command Palette |
 | `lynvo.openLabels` | Lynvo: Open Labels Manager | Activity bar menu, Command Palette |
@@ -791,6 +807,8 @@ The extension provides 8 panels accessible via the toolbar tabs (which ones are 
 | `setTaskDueDate` | `{ taskId, dueDate? }` — `dueDate` omitted/undefined clears it (Tray cell drop) |
 | `clearDayTasks` | `{ day, dayEnd? }` — `day` 0 = Tray cell (no-due-date tasks); `dayEnd` = inclusive range end (Shift+click selection) |
 | `clearDayDueDates` | `{ day, dayEnd? }` — clears only the past-due tasks of the selection (overdue nudge) |
+| `clearPriorityTasks` | `{ priority }` — deletes every task at the given priority (Eisenhower Broom) |
+| `setTaskPriority` | `{ taskId, priority }` — sets a task's priority (Eisenhower quadrant drop) |
 | `addChecklistItem` | `{ taskId, text }` |
 | `updateChecklistItem` | `{ taskId, itemId, text?, done? }` |
 | `deleteChecklistItem` | `{ taskId, itemId }` |
@@ -810,7 +828,7 @@ The extension provides 8 panels accessible via the toolbar tabs (which ones are 
 | Command | Payload |
 |---|---|
 | `loadData` | `{ data: LynvoBoard | null }` |
-| `switchView` | `{ view: "board" | "table" | "calendar" | "activity" | "conflicts" | "insights" | "labels" | "identities" }` |
+| `switchView` | `{ view: "board" | "table" | "calendar" | "eisenhower" | "activity" | "conflicts" | "insights" | "labels" | "identities" }` |
 
 ## File Watcher
 
@@ -852,7 +870,7 @@ Before starting any multi-step work, create a planning task:
   "createdAt": <now>,
   "updatedAt": <now>,
   "position": <now>,
-  "priority": "medium",
+  "priority": "normal",
   "checklist": [
     { "id": "check-{id}", "text": "Analyze existing codebase and dependencies", "done": false, "createdAt": <now>, "updatedAt": <now> },
     { "id": "check-{id}", "text": "Design the implementation approach", "done": false, "createdAt": <now>, "updatedAt": <now> },
@@ -913,7 +931,7 @@ For each substantial piece of work identified during planning:
   "createdAt": <now>,
   "updatedAt": <now>,
   "position": <now>,
-  "priority": "high",
+  "priority": "important",
   "labelIds": ["feat"],
   "relations": [
     {
@@ -986,6 +1004,7 @@ The extension writes `settings.json` as an empty object `{}` on every save. Do n
 | Move task | Modify `status` in `tasks/{taskId}.json` + write activity | `task_moved` |
 | Set due date | Modify `dueDate` in `tasks/{taskId}.json` + write activity | `duedate_updated` |
 | Clear due date | Remove `dueDate` from `tasks/{taskId}.json` + write activity | `duedate_deleted` |
+| Set priority | Modify `priority` in `tasks/{taskId}.json` + write activity | `priority_updated` |
 | Delete task | Remove `tasks/{taskId}.json` + update `metadata/tombstones.json` + write activity | `task_deleted` |
 | Add checklist | Modify `tasks/{taskId}.json` + write activity | `checklist_added` |
 | Toggle checklist | Modify `tasks/{taskId}.json` + write activity | `checklist_updated` |

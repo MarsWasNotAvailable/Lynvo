@@ -4,9 +4,11 @@ import { setWebviewLanguage, t } from "./i18n";
 import type { l10nJsonFormat } from "@vscode/l10n";
 import {
   ALL_TRADE_SKILL,
+  DEFAULT_PRIORITY,
   LYNVO_PANELS,
   LYNVO_PANELS_ID,
   LYNVO_PANELS_VISIBLE_FALLBACK,
+  PRIORITY_NAMES_ORDERED,
   LynvoActivity,
   LynvoBoard,
   LynvoColumn,
@@ -16,7 +18,7 @@ import {
   LynvoTaskRelationType,
   LynvoTaskView,
 } from "../types";
-import type { LynvoView } from "../types";
+import type { LynvoView, Priority } from "../types";
 import { fullRelationsForTask, hasRelationBetween } from "../relationModel";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -90,8 +92,10 @@ type WebviewOutboundMessage =
   | { command: "removeCodeRefsForColumn"; colId: string }
   | { command: "assignTask"; taskId: string; identityId?: string }
   | { command: "setTaskDueDate"; taskId: string; dueDate?: number }
+  | { command: "setTaskPriority"; taskId: string; priority: Priority }
   | { command: "clearDayTasks"; day: number; dayEnd?: number }
   | { command: "clearDayDueDates"; day: number; dayEnd?: number }
+  | { command: "clearPriorityTasks"; priority: Priority }
   | { command: "addIdentity"; displayName: string; sourceId: string; setActive?: boolean }
   | { command: "copyIdentity"; identityId: string; displayName: string; sourceId: string }
   | { command: "addLocalDomain"; name: string }
@@ -449,7 +453,6 @@ const LinkIcon = () => (
   </svg>
 );
 
-type Priority = "low" | "medium" | "high";
 type TableMode = "rows" | "map";
 type MapNodePosition = { x: number; y: number };
 type MapDragState = {
@@ -566,9 +569,10 @@ const parseInboundMessage = (value: unknown): WebviewInboundMessage | null => {
 };
 
 const priorityColors: Record<Priority, string> = {
-  low: "#3fb950",
-  medium: "#d29922",
-  high: "#f85149",
+  urgent: "#b71c1c",
+  important: "#f8a649",
+  normal: "#42d222",
+  optional: "#3fb9af",
 };
 
 
@@ -606,15 +610,16 @@ const startOfDayLocal = (ts: number): number => {
 const isSameLocalDay = (a?: number, b?: number): boolean =>
   Boolean(a && b && startOfDayLocal(a) === startOfDayLocal(b));
 
-/** Sentinel "column" id used while the Create Task form is open from
- * the Calendar panel (the form is then not attached to a board column). */
+/** Sentinel "column" ids used while the Create Task form is open from a panel's
+ * task list (the form is then not attached to a board column). One per panel so
+ * the two can be targeted independently (different target column, prefill,...).
+ * Never sent to the host: submitNewTask resolves them to a real column first. */
 const CALENDAR_CREATE_SENTINEL = "lynvo-calendar";
+const EISENHOWER_CREATE_SENTINEL = "lynvo-eisenhower";
 
 // The index of the Tray Cell (storing "tasks with no due date") is Cell #0.
 // Any real day is a non-zero local-midnight timestamp.
 const TRAY_CELL_DAY = 0;
-
-const getTaskPriority = (task: LynvoTask): Priority => task.priority || "medium";
 
 const getReadableTextColor = (hexColor: string): string => {
   const match = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hexColor);
@@ -626,6 +631,31 @@ const getReadableTextColor = (hexColor: string): string => {
   const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
   return luminance > 0.58 ? "#0d1117" : "#ffffff";
 };
+
+/** Shared count badge (circle) used by the Calendar day cells and the Eisenhower quadrant cells. */
+const countBadge = (count: number) => (
+  <span
+    style={{
+      minWidth: "18px",
+      height: "18px",
+      borderRadius: "50%",
+      backgroundColor: "var(--vscode-button-background)",
+      color: "var(--vscode-button-foreground, #fff)",
+      fontSize: "11px",
+      lineHeight: "18px",
+      textAlign: "center",
+      padding: "0 3px",
+    }}
+  >
+    {count > 99 ? "99+" : count}
+  </span>
+);
+
+/** Border of a selectable grid cell (day cell / priority cell), highlighted when selected. */
+const cellBorder = (selected: boolean) =>
+  selected
+    ? "2px solid var(--vscode-focusBorder)"
+    : "1px solid var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))";
 
 const getDueState = (task: LynvoTask): "none" | "future" | "soon" | "overdue" => {
   if (!task.dueDate) {return "none";}
@@ -1418,7 +1448,7 @@ export const App: React.FC = () => {
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [newTaskDesc, setNewTaskDesc] = useState("");
   const [newTaskLabels, setNewTaskLabels] = useState<string[]>([]);
-  const [newTaskPriority, setNewTaskPriority] = useState<Priority>("medium");
+  const [newTaskPriority, setNewTaskPriority] = useState<Priority>(DEFAULT_PRIORITY);
   const [newTaskDueDate, setNewTaskDueDate] = useState("");
   const [newTaskError, setNewTaskError] = useState("");
 
@@ -1429,14 +1459,16 @@ export const App: React.FC = () => {
   const [selectedDay, setSelectedDay] = useState<number>(() => startOfDayLocal(Date.now()));
   // End of the day range selection (start-of-day timestamp); 0 = single day.
   const [selectedDayEnd, setSelectedDayEnd] = useState<number>(0);
-  // Status (column) filter for the Calendar task list; "" = all statuses.
-  const [calendarStatusFilter, setCalendarStatusFilter] = useState<string>("");
+  // Status (column) filter for the Calendar / Eisenhower task lists; "" = all statuses.
+  const [statusFilter, setStatusFilter] = useState<string>("");
+  // Eisenhower panel: the selected quadrant (priority) cell.
+  const [selectedPriority, setSelectedPriority] = useState<Priority>("urgent");
 
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editDesc, setEditDesc] = useState("");
   const [editLabelIds, setEditLabelIds] = useState<string[]>([]);
-  const [editPriority, setEditPriority] = useState<Priority>("medium");
+  const [editPriority, setEditPriority] = useState<Priority>(DEFAULT_PRIORITY);
   const [editDueDate, setEditDueDate] = useState("");
   const [editAssigneeId, setEditAssigneeId] = useState<string>("");
 
@@ -1586,7 +1618,7 @@ export const App: React.FC = () => {
           setNewTaskTitle("");
           setNewTaskDesc("");
           setNewTaskLabels([]);
-          setNewTaskPriority("medium");
+          setNewTaskPriority(DEFAULT_PRIORITY);
           setNewTaskDueDate("");
           setNewTaskError("");
         } else {
@@ -1776,7 +1808,9 @@ export const App: React.FC = () => {
     return counts;
   }, [boardData]);
 
-  const filteredTasks = useMemo(
+  // Search + label filters, shared by every panel; the panels can then build
+  // on this (e.g. the Eisenhower panel uses its quadrant as priority selector).
+  const searchedTasks = useMemo(
     () =>
       tasks
         .filter(
@@ -1789,12 +1823,16 @@ export const App: React.FC = () => {
           (task) =>
             !activeFilterLabel ||
             (task.labelIds && task.labelIds.includes(activeFilterLabel)),
-        )
-        .filter(
-          (task) =>
-            !activePriorityFilter || getTaskPriority(task) === activePriorityFilter,
         ),
-    [activeFilterLabel, activePriorityFilter, searchTerm, tasks],
+    [activeFilterLabel, searchTerm, tasks],
+  );
+
+  const filteredTasks = useMemo(
+    () =>
+      searchedTasks.filter(
+        (task) => !activePriorityFilter || task.priority === activePriorityFilter,
+      ),
+    [activePriorityFilter, searchedTasks],
   );
 
   const activityItems = useMemo(
@@ -2021,12 +2059,12 @@ export const App: React.FC = () => {
     vscode.postMessage({ command: "switchTaskView", view: next });
   };
 
-  const openAddTaskForm = (colId: string, dueDate?: number) => {
+  const openAddTaskForm = (colId: string, dueDate?: number, priority?: Priority) => {
     setAddingTaskColId(colId);
     setNewTaskTitle("");
     setNewTaskDesc("");
     setNewTaskLabels([]);
-    setNewTaskPriority("medium");
+    setNewTaskPriority(priority ?? DEFAULT_PRIORITY);
     setNewTaskDueDate(toDateInputValue(dueDate));
     setNewTaskError("");
   };
@@ -2052,11 +2090,13 @@ export const App: React.FC = () => {
   const submitNewTask = () => {
     if (!newTaskTitle.trim() || !addingTaskColId) {return;}
 
-    // Tasks created from the Calendar panel have no column of their own:
+    // Tasks created from the Calendar / Eisenhower panels have no column of their own:
     // land them in the first column that is neither a completion nor a
     // progression column (the "backlog"); fall back to the host's default.
     let targetColId = addingTaskColId;
-    if (addingTaskColId === CALENDAR_CREATE_SENTINEL) {
+    if ( addingTaskColId === CALENDAR_CREATE_SENTINEL
+      || addingTaskColId === EISENHOWER_CREATE_SENTINEL
+    ) {
       targetColId = firstColumnInState("backlog")?.id || "";
     }
 
@@ -2085,9 +2125,9 @@ export const App: React.FC = () => {
       <textarea placeholder={t("Write a description of the task here")} value={newTaskDesc} onChange={(e) => setNewTaskDesc(e.target.value)} rows={2} style={{ width: "100%", marginBottom: "8px", padding: "5px", boxSizing: "border-box" }} />
       <div style={{ display: "flex", gap: "6px", marginBottom: "8px" }}>
         <select value={newTaskPriority} onChange={(e) => setNewTaskPriority(e.target.value as Priority)} style={{ flex: 1, padding: "6px" }}>
-          <option value="low">{t("Low Priority")}</option>
-          <option value="medium">{t("Medium Priority")}</option>
-          <option value="high">{t("High Priority")}</option>
+          {PRIORITY_NAMES_ORDERED.map((p) => (
+            <option key={p} value={p}>{t(p)}</option>
+          ))}
         </select>
         <input type="date" value={newTaskDueDate} onChange={(e) => setNewTaskDueDate(e.target.value)} style={{ flex: 1, padding: "6px" }} />
       </div>
@@ -2111,7 +2151,7 @@ export const App: React.FC = () => {
     setEditTitle(task.title);
     setEditDesc(task.description);
     setEditLabelIds(task.labelIds || []);
-    setEditPriority(getTaskPriority(task));
+    setEditPriority(task.priority);
     setEditDueDate(toDateInputValue(task.dueDate));
     setEditAssigneeId(task.assigneeId || "");
     // Seed the edit form's drafts with the task's current Checklist and Relations.
@@ -2151,7 +2191,7 @@ export const App: React.FC = () => {
       !task ||
       task.title !== title ||
       task.description !== editDesc ||
-      (task.priority || "medium") !== editPriority ||
+      task.priority !== editPriority ||
       JSON.stringify(task.labelIds || []) !== JSON.stringify(editLabelIds) ||
       (task.dueDate ?? null) !== (nextDueDate ?? null);
 
@@ -2555,7 +2595,7 @@ export const App: React.FC = () => {
     // is on, blue when "Enable In-Code Editing" is off (link-only mode).
     const codeLinkAccent = inCodeEditingEnabled ? "var(--lynvo-code-link)" : "var(--lynvo-code-link-detached)";
     const isEdited = task.updatedAt - task.createdAt > 60000;
-    const priority = getTaskPriority(task);
+    const priority = task.priority;
     const dueDate = task.dueDate;
     const isOverdue = Boolean(dueDate && dueDate < Date.now());
     const checklistProgress = getChecklistProgress(task);
@@ -2618,9 +2658,9 @@ export const App: React.FC = () => {
                 onChange={(e) => setEditPriority(e.target.value as Priority)}
                 style={{ flex: 1, padding: "6px" }}
               >
-                <option value="low">{t("Low Priority")}</option>
-                <option value="medium">{t("Medium Priority")}</option>
-                <option value="high">{t("High Priority")}</option>
+                {PRIORITY_NAMES_ORDERED.map((p) => (
+                  <option key={p} value={p}>{t(p)}</option>
+                ))}
               </select>
               <input
                 type="date"
@@ -2921,7 +2961,7 @@ export const App: React.FC = () => {
                   color: priorityColors[priority],
                 }}
               >
-                {priority.toUpperCase()}
+                {t(priority).toUpperCase()}
               </span>
               {dueDate && (
                 <span
@@ -3490,11 +3530,11 @@ export const App: React.FC = () => {
             task.dueDate >= selectedDay &&
             task.dueDate < selectionEndExclusive,
       )
-      .filter((task) => calendarStatusFilter === "" || task.status === calendarStatusFilter)
+      .filter((task) => statusFilter === "" || task.status === statusFilter)
       .sort((a, b) => (a.position ?? a.createdAt) - (b.position ?? b.createdAt));
 
-    // Filtered per-day counts: the day-cell indicators reflect the active filters,
-    // not the absolute task counts.
+    // Filtered per-day counts: the cell indicators reflect the results
+    // from the active filters, not the absolute task counts.
     const filteredByDay = new Map<number, number>();
     for (const task of filteredTasks) {
       if (typeof task.dueDate !== "number") {continue;}
@@ -3554,25 +3594,6 @@ export const App: React.FC = () => {
     const editingTask = editingTaskId ? boardData.tasks[editingTaskId] : undefined;
     const creatingInCalendar = addingTaskColId === CALENDAR_CREATE_SENTINEL;
 
-    // Shared count badge (circle) used by the day cells and the Tray cell.
-    const countBadge = (count: number) => (
-      <span
-        style={{
-          minWidth: "18px",
-          height: "18px",
-          borderRadius: "50%",
-          backgroundColor: "var(--vscode-button-background)",
-          color: "var(--vscode-button-foreground, #fff)",
-          fontSize: "11px",
-          lineHeight: "18px",
-          textAlign: "center",
-          padding: "0 3px",
-        }}
-      >
-        {count > 99 ? "99+" : count}
-      </span>
-    );
-
     // Drop a task card onto a day cell to change its due date (or clear it onto #0).
     const dropTaskOnDay = (e: React.DragEvent, dueDate: number | undefined) => {
       e.preventDefault();
@@ -3581,11 +3602,6 @@ export const App: React.FC = () => {
       draggedTaskRef.current = null;
       vscode.postMessage({ command: "setTaskDueDate", taskId, dueDate });
     };
-
-    const cellBorder = (selected: boolean) =>
-      selected
-        ? "2px solid var(--vscode-focusBorder)"
-        : "1px solid var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))";
 
     return (
       <div style={{ display: "flex", gap: "16px", height: "100%", minHeight: 0, alignItems: "stretch" }}>
@@ -3610,11 +3626,11 @@ export const App: React.FC = () => {
             </select>
             <select value={activePriorityFilter} onChange={(e) => setActivePriorityFilter(e.target.value)} style={{ padding: "6px" }}>
               <option value="">{t("All priorities")}</option>
-              <option value="high">{t("High")}</option>
-              <option value="medium">{t("Medium")}</option>
-              <option value="low">{t("Low")}</option>
+              {PRIORITY_NAMES_ORDERED.map((p) => (
+                <option key={p} value={p}>{t(p)}</option>
+              ))}
             </select>
-            <select value={calendarStatusFilter} onChange={(e) => setCalendarStatusFilter(e.target.value)} style={{ padding: "6px" }}>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px" }}>
               <option value="">{t("All statuses")}</option>
               {sortedColumns.map((col) => (
                 <option key={col.id} value={col.id}>{col.title}</option>
@@ -3752,6 +3768,147 @@ export const App: React.FC = () => {
                 )}
                 {tasksOfTheDay.map(renderTaskCard)}
               </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // Eisenhower panel: a 2x2 priority quadrant on the left
+  // (each cell shows the filtered count of tasks of that priority),
+  // and a scrollable tasks list for the selected priority on the right.
+  // Reuses renderTaskCard and the shared Create Task form.
+  const renderEisenhowerView = () => {
+    if (!boardData) {return null;}
+
+    // Base list: search + label filters (shared across panels), then the status filter.
+    // The quadrant is the priority selector itself, so there is no priority dropdown here.
+    const tasksOfThePriority = searchedTasks
+      .filter((task) => statusFilter === "" || task.status === statusFilter)
+      .filter((task) => task.priority === selectedPriority)
+      .sort((a, b) => (a.position ?? a.createdAt) - (b.position ?? b.createdAt));
+
+    // Filtered per-priority counts: the cell indicators reflect the results
+    // from the active filters, not the absolute task counts.
+    const countByPriority = new Map<Priority, number>();
+    for (const task of searchedTasks) {
+      if (statusFilter !== "" && task.status !== statusFilter) {continue;}
+      const key = task.priority;
+      countByPriority.set(key, (countByPriority.get(key) || 0) + 1);
+    }
+
+    // The edit / create forms temporarily replace the whole task list.
+    const editingTask = editingTaskId ? boardData.tasks[editingTaskId] : undefined;
+    const creatingInEisenhower = addingTaskColId === EISENHOWER_CREATE_SENTINEL;
+
+    // Drop a task card onto a quadrant cell to change its priority.
+    const dropTaskOnQuadrant = (e: React.DragEvent, priority: Priority) => {
+      e.preventDefault();
+      const taskId = draggedTaskRef.current;
+      if (!taskId) {return;}
+      draggedTaskRef.current = null;
+      vscode.postMessage({ command: "setTaskPriority", taskId, priority });
+    };
+
+    return (
+      <div style={{ display: "flex", gap: "16px", height: "100%", minHeight: 0, alignItems: "stretch" }}>
+        <div style={{ flex: "7 1 0px", minWidth: "320px", display: "flex", flexDirection: "column", gap: "10px" }}>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+            <input className="lynvo-search" placeholder={t("Search tasks...")} value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+            <select value={activeFilterLabel} onChange={(e) => setActiveFilterLabel(e.target.value)} style={{ padding: "6px" }}>
+              <option value="">{t("All labels")}</option>
+              {boardData?.labels &&
+                Object.values(boardData.labels).map((label) => (
+                  <option key={label.id} value={label.id}>
+                    {label.name}
+                  </option>
+                ))}
+            </select>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px" }}>
+              <option value="">{t("All statuses")}</option>
+              {sortedColumns.map((col) => (
+                <option key={col.id} value={col.id}>{col.title}</option>
+              ))}
+            </select>
+          </div>
+          <div style={{ flex: 1, minHeight: "120px", display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gridAutoRows: "1fr", gap: "10px" }}>
+            {PRIORITY_NAMES_ORDERED.map((name) => {
+              const priority = name as Priority;
+              const count = countByPriority.get(priority) || 0;
+              const isSelected = selectedPriority === priority;
+              return (
+                <button
+                  key={priority}
+                  type="button"
+                  onClick={() => setSelectedPriority(priority)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => dropTaskOnQuadrant(e, priority)}
+                  style={{
+                    position: "relative",
+                    border: cellBorder(isSelected),
+                    borderRadius: "6px",
+                    padding: "4px",
+                    minHeight: "40px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "8px",
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ color: priorityColors[priority], fontSize: "14px", fontWeight: 700 }}>{t(priority)}</span>
+                  {count > 0 && countBadge(count)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div
+          style={{
+            flex: "3 1 0px",
+            minWidth: "240px",
+            display: "flex",
+            flexDirection: "column",
+            border: "1px solid var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))",
+            borderRadius: "8px",
+            minHeight: 0,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "10px",
+              borderBottom: "1px solid var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))",
+            }}
+          >
+            <h3 style={{ margin: 0, fontSize: "14px", flex: 1, minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <span style={{ color: priorityColors[selectedPriority] }}>{t(selectedPriority)}</span>
+            </h3>
+            <div style={{ display: "flex", gap: "5px", alignItems: "center", flexShrink: 0 }}>
+              {/* When opening the Add Task Form :
+                * We use the sentinel "column" to mark that the form is not attached to a board column.
+                * And we prefill the priority with the currently selected quadrant - main feature of the Eisenhower panel.
+                */}
+              <button type="button" className="icon-btn" onClick={() => openAddTaskForm(EISENHOWER_CREATE_SENTINEL, undefined, selectedPriority)} title={t("Add task")} aria-label={t("Add task")} style={iconButtonStyle}><PlusIcon /></button>
+              <button type="button" className="icon-btn" onClick={() => vscode.postMessage({ command: "clearPriorityTasks", priority: selectedPriority })} title={t("Remove all tasks")} aria-label={t("Remove all tasks")} style={iconButtonStyle}><BroomIcon /></button>
+              <button type="button" className="icon-btn" onClick={cycleTaskView} title={t("Switch task view (currently {0})", taskView === "collapsed" ? t("Collapsed view") : taskView === "full" ? t("Full view") : t("Normal view"))} aria-label={t("Switch task view")} style={iconButtonStyle}><EyeIcon /></button>
+            </div>
+          </div>
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "10px" }}>
+            {editingTask ? (
+              renderTaskCard(editingTask)
+            ) : creatingInEisenhower ? (
+              renderAddTaskForm()
+            ) : tasksOfThePriority.length === 0 ? (
+              <div style={{ opacity: 0.6, padding: "10px" }}>
+                { t("No tasks for this priority under the specified filters.") }
+              </div>
+            ) : (
+              tasksOfThePriority.map(renderTaskCard)
             )}
           </div>
         </div>
@@ -4595,11 +4752,11 @@ export const App: React.FC = () => {
 
     const priorityStats = tasks.reduce(
       (acc, task) => {
-        const key = getTaskPriority(task);
+        const key = task.priority;
         acc[key] += 1;
         return acc;
       },
-      { low: 0, medium: 0, high: 0 } as Record<Priority, number>,
+      { urgent: 0, important: 0, normal: 0, optional: 0 } as Record<Priority, number>,
     );
 
     // Workforce spread: how labelized tasks compare with labelized identities (skills).
@@ -4865,10 +5022,12 @@ export const App: React.FC = () => {
           </ul>
 
           <h4 style={{ marginTop: "16px", marginBottom: "8px" }}>{t("Priority Distribution")}</h4>
-          {(["high", "medium", "low"] as Priority[]).map((priority) => (
+          {PRIORITY_NAMES_ORDERED.map((name) => {
+            const priority = name as Priority;
+            return (
             <div key={priority} style={{ marginBottom: "8px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px" }}>
-                <span style={{ color: priorityColors[priority] }}>{priority.toUpperCase()}</span>
+                <span style={{ color: priorityColors[priority] }}>{t(priority)}</span>
                 <span>{priorityStats[priority]}</span>
               </div>
               <div style={{ width: "100%", height: "8px", backgroundColor: "var(--vscode-editor-background)", borderRadius: "5px" }}>
@@ -4882,7 +5041,8 @@ export const App: React.FC = () => {
                 ></div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     );
@@ -5037,11 +5197,12 @@ export const App: React.FC = () => {
                   {mapTasks.map((task) => {
                     const column = boardData.columns[task.status];
                     const position = nodePositions.get(task.id) || { x: mapWidth / 2, y: mapHeight / 2 };
-                    const priority = getTaskPriority(task);
+                    const priority = task.priority;
                     const dueState = getDueState(task);
                     const isSelected = selectedMapTaskId === task.id;
                     const isLinkSource = isMapLinkMode && mapLinkSourceId === task.id;
-                    const borderWidth = priority === "high" ? 5 : priority === "medium" ? 4 : 3;
+                    // Urgent = thickest outline, Optional = thinnest.
+                    const borderWidth = 5 - PRIORITY_NAMES_ORDERED.findIndex((name) => name === priority);
                     const relationCount = getRelationCount(task);
 
                     return (
@@ -5068,7 +5229,7 @@ export const App: React.FC = () => {
                           setActiveView("board");
                           startEditingTask(task);
                         }}
-                        title={`${task.title} · ${column?.title || t("No column")} · ${priority}`}
+                        title={`${task.title} · ${column?.title || t("No column")} · ${t(priority)}`}
                         style={{
                           left: `${position.x}px`,
                           top: `${position.y}px`,
@@ -5099,7 +5260,7 @@ export const App: React.FC = () => {
               <>
                 <h3>{selectedTask.title}</h3>
                 <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px", marginBottom: "10px" }}>
-                  {selectedColumn?.title || t("No column")} · {getTaskPriority(selectedTask)}
+                  {selectedColumn?.title || t("No column")} · {t(selectedTask.priority)}
                   {selectedTask.dueDate ? ` · ${new Date(selectedTask.dueDate).toLocaleDateString()}` : ""}
                 </div>
                 <button
@@ -5244,8 +5405,8 @@ export const App: React.FC = () => {
                           ))}
                         </select>
                       </td>
-                      <td style={{ padding: "10px", verticalAlign: "top", color: priorityColors[getTaskPriority(task)], fontSize: "12px", fontWeight: 700 }}>
-                        {getTaskPriority(task).toUpperCase()}
+                      <td style={{ padding: "10px", verticalAlign: "top", color: priorityColors[task.priority], fontSize: "12px", fontWeight: 700 }}>
+                        {t(task.priority).toUpperCase()}
                       </td>
                       <td style={{ padding: "10px", verticalAlign: "top", fontSize: "12px", color: task.dueDate && task.dueDate < Date.now() ? "#f85149" : "var(--vscode-foreground)" }}>
                         {task.dueDate ? new Date(task.dueDate).toLocaleDateString() : "—"}
@@ -5577,9 +5738,9 @@ export const App: React.FC = () => {
             </select>
             <select value={activePriorityFilter} onChange={(e) => setActivePriorityFilter(e.target.value)} style={{ padding: "6px" }}>
               <option value="">{t("All priorities")}</option>
-              <option value="high">{t("High")}</option>
-              <option value="medium">{t("Medium")}</option>
-              <option value="low">{t("Low")}</option>
+              {PRIORITY_NAMES_ORDERED.map((p) => (
+                <option key={p} value={p}>{t(p)}</option>
+              ))}
             </select>
           </div>
           {currentView === "board" && (
@@ -5730,6 +5891,7 @@ export const App: React.FC = () => {
 
       {boardData && currentView === "table" && renderTableView()}
       {boardData && currentView === "calendar" && renderCalendarView()}
+      {boardData && currentView === "eisenhower" && renderEisenhowerView()}
       {boardData && currentView === "activity" && renderActivityView()}
       {boardData && currentView === "conflicts" && renderConflictsView()}
       {boardData && currentView === "insights" && renderInsights()}

@@ -7,6 +7,51 @@
 export const ALL_TRADE_SKILL = "lynvo:all-trade";
 
 /**
+ * All task priorities, in decreasing order of urgency (schema 3.1.0).
+ * One-in-one with the Priority (type) values.
+ */
+export const PRIORITY_NAMES_ORDERED = [
+  "urgent",
+  "important",
+  "normal",
+  "optional",
+] as const;
+
+/** A task priority (schema 3.1.0 vocabulary, stored lowercase). */
+export type Priority = (typeof PRIORITY_NAMES_ORDERED)[number];
+
+/** Return true if the provided string matches strictly a Priority value. */
+export const isPriority = (value: string): value is Priority => {
+  return (PRIORITY_NAMES_ORDERED as readonly string[]).includes(value);
+};
+
+/** The priority of a task that has none (was `medium` on schema 3.0.0). */
+export const DEFAULT_PRIORITY: Priority = "normal";
+
+/**
+ * Normalize a stored / incoming priority to the lowercase 3.1.0 vocabulary.
+ * Legacy 3.0.0 values (high/medium/low) are read as synonyms of the
+ * new ones; anything unrecognized falls back to DEFAULT_PRIORITY.
+ */
+export const normalizePriority = (value: string): Priority => {
+  switch (value.toLowerCase()) {
+    case "urgent":
+      return "urgent";
+    case "important":
+    case "high":
+      return "important";
+    case "normal":
+    case "medium":
+      return "normal";
+    case "optional":
+    case "low":
+      return "optional";
+    default:
+      return DEFAULT_PRIORITY;
+  }
+};
+
+/**
  * Panels of the board, in top-bar order.
  * The stable English `name` values match the `lynvo.visiblePanels` setting
  * (compared case-insensitively); the `id` values drive the webview routing.
@@ -17,6 +62,7 @@ export const LYNVO_PANELS = [
   { id: "board", name: "Board" },
   { id: "table", name: "Table" },
   { id: "calendar", name: "Calendar" },
+  { id: "eisenhower", name: "Eisenhower" },
   { id: "activity", name: "Activity" },
   { id: "conflicts", name: "Conflicts" },
   { id: "insights", name: "Insights" },
@@ -161,6 +207,7 @@ export type LynvoActivityType =
   | "domain_deleted"
   | "duedate_updated"
   | "duedate_deleted"
+  | "priority_updated"
   ;
 
 export interface LynvoActivity {
@@ -228,7 +275,8 @@ export interface LynvoTask {
   codeReference?: CodeReference;
   position?: number;
   labelIds?: string[];
-  priority?: "low" | "medium" | "high";
+  /** Guaranteed by the load-time integrity check (legacy values normalized, missing = default). */
+  priority: Priority;
   dueDate?: number;
   checklist?: LynvoChecklistItem[];
   relations?: LynvoTaskRelation[];

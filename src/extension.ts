@@ -6,7 +6,7 @@ import { DataManager } from "./providers/DataManager";
 import { LynvoMenuProvider } from "./providers/LynvoMenuProvider";
 import { GitService } from "./providers/GitService";
 import { SkillInstaller } from "./providers/SkillInstaller";
-import { CodeReference, LynvoIdentity, LynvoTaskView } from "./types";
+import { CodeReference, DEFAULT_PRIORITY, LynvoIdentity, LynvoTaskView } from "./types";
 import {
   buildPromotedComment,
   formatAssigneeRef,
@@ -205,7 +205,7 @@ async function promoteTodo(): Promise<void> {
        undefined,
        [],
        { filePath, todoId: item.todoId },
-       "medium",
+       DEFAULT_PRIORITY,
        undefined,
        item.payload.checklist,
        resolvedRelations.map((relation) => ({
@@ -724,6 +724,12 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.commands.registerCommand("lynvo.openCalendar", () => {
       LynvoPanel.render(context.extensionUri, "calendar");
+    }),
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("lynvo.openEisenhower", () => {
+      LynvoPanel.render(context.extensionUri, "eisenhower");
     }),
   );
 

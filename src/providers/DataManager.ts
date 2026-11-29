@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { LynvoLog } from "../logging";
 import {
   CodeReference,
+  DEFAULT_PRIORITY,
   LynvoActivity,
   LynvoActivityType,
   LynvoBoard,
@@ -16,6 +17,8 @@ import {
   LynvoTaskRelation,
   LynvoTaskRelationType,
   LynvoTombstone,
+  Priority,
+  normalizePriority,
 } from "../types";
 import { t } from "../l10n";
 import { canonicalizeRelation } from "../relationModel";
@@ -282,9 +285,9 @@ export class DataManager {
       if (!task.labelIds) {
         task.labelIds = [];
       }
-      if (!task.priority) {
-        task.priority = "medium";
-      }
+      // Normalize legacy 3.0.0 priorities (high/medium/low) to the 3.1.0
+      // vocabulary on every load, so the read path can use task.priority directly.
+      task.priority = normalizePriority(task.priority ?? "");
       if (!task.checklist) {
         task.checklist = [];
       }
@@ -845,7 +848,7 @@ export class DataManager {
   }
 
   /**
-   * Migrate stored board data to the current schema (3.0.0).
+   * Migrate stored board data to the current schema (3.1.0).
    * 1) Relations:
    *    for every stored "blocks A->B", ensure B has a "blocked-by -> A" (dedup),
    *    then drop A's "blocks" entry. Only `blocks` / `blocked-by` are touched;
@@ -859,6 +862,8 @@ export class DataManager {
    *    become identity IDs ("Unknown" becomes anonymous).
    * 4) Presence:
    *    `users` becomes `Record<identityId, lastSeenAt>` (anonymous entries dropped).
+   * 5) Priority:
+   *    legacy values become their 3.1.0 synonyms (high -> Important, medium -> Normal, low -> Optional).
    * Finally the board version is stamped to the extension's schema version.
    * Invoked only from the user-confirmed "Update data" migration prompt.
    */
@@ -936,6 +941,11 @@ export class DataManager {
         if (identityId) {presence[identityId] = lastSeenAt;}
       }
       board.users = presence;
+
+      // 5) Normalize legacy priority values to the 3.1.0 vocabulary.
+      for (const task of Object.values(board.tasks)) {
+        task.priority = normalizePriority(task.priority ?? "");
+      }
 
       board.version = getSchemaVersion();
     });
@@ -1158,6 +1168,36 @@ export class DataManager {
     });
   }
 
+  /** Change a task's priority (used by Eisenhower panel quadrant drop). */
+  public static async updateTaskPriority(
+    taskId: string,
+    priority: Priority,
+  ): Promise<void> {
+    // No-op guard: dropping a task on its own quadrant changes nothing,
+    // so skip the save / sync-pending / activity entirely.
+    const current = await this.loadBoard();
+    if (!current?.tasks[taskId] || current.tasks[taskId].priority === priority) {
+      return;
+    }
+    await this.mutateBoard(async (board) => {
+      const task = board.tasks[taskId];
+      if (!task) {return;}
+      const instigator = await this.getSigningIdentity(board);
+      const previousPriority = task.priority;
+      task.priority = priority;
+      task.updatedAt = Date.now();
+      if (instigator) {task.lastModifiedBy = instigator.id;}
+      const message = `{${task.title}} ::: ${priority}`;
+      this.addActivity(
+        board,
+        "priority_updated",
+        message,
+        instigator,
+        { taskId, metadata: { from: previousPriority ?? null, to: priority } },
+      );
+    });
+  }
+
   public static async reorderTasks(
     updates: Array<{
       id: string;
@@ -1214,7 +1254,7 @@ export class DataManager {
     targetColId?: string,
     labelIds: string[] = [],
     codeReference?: CodeReference,
-    priority: LynvoTask["priority"] = "medium",
+    priority: Priority = DEFAULT_PRIORITY,
     dueDate?: number,
     checklist: Array<{ text: string; done: boolean }> = [],
     relations: Array<{ type: LynvoTaskRelationType; targetTaskId: string }> = [],
@@ -1341,7 +1381,7 @@ export class DataManager {
     title: string,
     description: string,
     labelIds: string[] = [],
-    priority: LynvoTask["priority"] = "medium",
+    priority: Priority = DEFAULT_PRIORITY,
     dueDate?: number,
   ): Promise<void> {
     await this.mutateBoard(async (board) => {
@@ -1662,11 +1702,7 @@ export class DataManager {
             typeof conflict.remoteValue === "number" ? conflict.remoteValue : undefined;
         } else if (conflict.field === "priority") {
           task.priority =
-            conflict.remoteValue === "low" ||
-            conflict.remoteValue === "medium" ||
-            conflict.remoteValue === "high"
-              ? conflict.remoteValue
-              : "medium";
+            typeof conflict.remoteValue === "string" ? normalizePriority(conflict.remoteValue) : DEFAULT_PRIORITY;
         } else {
           task[conflict.field] =
             typeof conflict.remoteValue === "string" ? conflict.remoteValue : "";

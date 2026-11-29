@@ -4,7 +4,7 @@
   "description": "Professional Kanban board integrated with GitHub and your code.",
   "version": "1.2.0",
   "publisher": "DevBySergio",
-  "schemaVersion": "3.0.0",
+  "schemaVersion": "3.1.0",
   "changelogUrl": "https://github.com/DevBySergio/Lynvo_by_Sergio/blob/main/CHANGELOG.md",
   "icon": "media/lynvo.png",
   "license": "MIT",
@@ -36,6 +36,7 @@
     "onCommand:lynvo.openBoard",
     "onCommand:lynvo.openTable",
     "onCommand:lynvo.openCalendar",
+    "onCommand:lynvo.openEisenhower",
     "onCommand:lynvo.openActivity",
     "onCommand:lynvo.openConflicts",
     "onCommand:lynvo.openLabels",
@@ -81,6 +82,10 @@
       {
         "command": "lynvo.openCalendar",
         "title": "%command.openCalendar%"
+      },
+      {
+        "command": "lynvo.openEisenhower",
+        "title": "%command.openEisenhower%"
       },
       {
         "command": "lynvo.openActivity",
@@ -210,6 +215,7 @@
               "Board",
               "Table",
               "Calendar",
+              "Eisenhower",
               "Activity",
               "Conflicts",
               "Insights",
@@ -220,6 +226,7 @@
           "default": [
             "Board",
             "Calendar",
+            "Eisenhower",
             "Conflicts",
             "Insights",
             "Labels",
