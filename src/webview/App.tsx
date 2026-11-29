@@ -184,6 +184,25 @@ const ClipboardIcon = () => (
   </svg>
 );
 
+// Pickaxe glyph for the "Make it mine" action (figurative : "this is mine, I'm getting to work").
+const PickaxeIcon = () => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width="14"
+    height="14"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M3 9 Q 12 1 21 9" />
+    <path d="M12 5.5 V 21" />
+  </svg>
+);
+
 const PlusIcon = () => (
   <svg
     xmlns="http://www.w3.org/2000/svg"
@@ -620,6 +639,13 @@ const EISENHOWER_CREATE_SENTINEL = "lynvo-eisenhower";
 // The index of the Tray Cell (storing "tasks with no due date") is Cell #0.
 // Any real day is a non-zero local-midnight timestamp.
 const TRAY_CELL_DAY = 0;
+
+// Label-filter sentinel values :
+// "My Skills" = tasks labelled with the active identity's skills;
+// "None" = tasks carrying no label (free to be taken by anyone).
+// The "lynvo:" prefix can't collide with a real label id.
+const MY_SKILLS_FILTER = "lynvo:my-skills";
+const NO_LABELS_FILTER = "lynvo:none";
 
 const getReadableTextColor = (hexColor: string): string => {
   const match = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hexColor);
@@ -1526,7 +1552,16 @@ export const App: React.FC = () => {
   const isFiltering =
     searchTerm.trim().length > 0 ||
     activeFilterLabel !== "" ||
-    activePriorityFilter !== "";
+    activePriorityFilter !== "" ||
+    statusFilter !== "";
+
+  // Reset Filters : clears every shared task filter (search, label, priority, status).
+  const resetFilters = () => {
+    setSearchTerm("");
+    setActiveFilterLabel("");
+    setActivePriorityFilter("");
+    setStatusFilter("");
+  };
 
   // When the "add task" form opens, ask its column to scroll to the bottom
   // so that the form (rendered at the end of the column) is immediately visible.
@@ -1819,12 +1854,28 @@ export const App: React.FC = () => {
             task.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
             task.description.toLowerCase().includes(searchTerm.toLowerCase()),
         )
-        .filter(
-          (task) =>
+        .filter((task) => {
+          if (activeFilterLabel === MY_SKILLS_FILTER) {
+            // The active identity's skills: an All-Trade identity matches
+            // every task; no active identity or no declared skills matches none.
+            const identity = activeIdentityId
+              ? boardData?.identities?.[activeIdentityId]
+              : undefined;
+            const skills = identity?.skills || [];
+            return (
+              skills.includes(ALL_TRADE_SKILL) ||
+              (task.labelIds || []).some((labelId) => skills.includes(labelId))
+            );
+          }
+          if (activeFilterLabel === NO_LABELS_FILTER) {
+            return !task.labelIds || task.labelIds.length === 0;
+          }
+          return (
             !activeFilterLabel ||
-            (task.labelIds && task.labelIds.includes(activeFilterLabel)),
-        ),
-    [activeFilterLabel, searchTerm, tasks],
+            (task.labelIds && task.labelIds.includes(activeFilterLabel))
+          );
+        }),
+    [activeFilterLabel, searchTerm, tasks, activeIdentityId, boardData],
   );
 
   const filteredTasks = useMemo(
@@ -2599,6 +2650,14 @@ export const App: React.FC = () => {
     const dueDate = task.dueDate;
     const isOverdue = Boolean(dueDate && dueDate < Date.now());
     const checklistProgress = getChecklistProgress(task);
+    // "Make it mine" : claim the task for the active identity. Greyed out when
+    // there is no active identity, or when the task is already assigned to someone.
+    const canClaimTask = Boolean(activeIdentityId) && !task.assigneeId;
+    const claimTitle = !activeIdentityId
+      ? t("Make it mine (no active identity)")
+      : task.assigneeId
+        ? t("Make it mine (already assigned)")
+        : t("Make it mine");
     // Resolve an identity id to its "displayName@sourceId" label, or the id if it is dangling.
     // The label is truncated (21 chars + ellipsis) so that long names do not overflow the card.
     // The raw id would always be 20 chars, so below 21, no need to truncate it.
@@ -2893,6 +2952,18 @@ export const App: React.FC = () => {
                 })()}
               </div>
               <div style={{ display: "flex", gap: "2px", alignItems: "center" }}>
+                <span aria-hidden="true" style={{ width: "1px", height: "18px", margin: "0 3px", backgroundColor: "var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))" }} />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ ...iconButtonStyle, opacity: canClaimTask ? 1 : 0.3 }}
+                  disabled={!canClaimTask}
+                  onClick={() => vscode.postMessage({ command: "assignTask", taskId: task.id, identityId: activeIdentityId })}
+                  title={claimTitle}
+                  aria-label={claimTitle}
+                >
+                  <PickaxeIcon />
+                </button>
                 <span aria-hidden="true" style={{ width: "1px", height: "18px", margin: "0 3px", backgroundColor: "var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))" }} />
                 <button
                   type="button"
@@ -3614,7 +3685,42 @@ export const App: React.FC = () => {
             ))}
           </select>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-            <input className="lynvo-search" placeholder={t("Search tasks...")} value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+            <div style={{ position: "relative" }}>
+              <input
+                className="lynvo-search"
+                placeholder={t("Search tasks...")}
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                style={{ paddingRight: searchTerm.length > 0 ? "26px" : undefined }}
+                aria-label={t("Search tasks")}
+              />
+              {searchTerm.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm("")}
+                  title={t("Clear search")}
+                  aria-label={t("Clear search")}
+                  style={{
+                    position: "absolute",
+                    right: "4px",
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    border: "none",
+                    background: "transparent",
+                    padding: "2px 4px",
+                    margin: 0,
+                    cursor: "pointer",
+                    color: "var(--vscode-descriptionForeground)",
+                    fontSize: "14px",
+                    lineHeight: 1,
+                    display: "inline-flex",
+                    alignItems: "center",
+                  }}
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
+            </div>
             <select value={activeFilterLabel} onChange={(e) => setActiveFilterLabel(e.target.value)} style={{ padding: "6px" }}>
               <option value="">{t("All labels")}</option>
               {boardData?.labels &&
@@ -3623,6 +3729,8 @@ export const App: React.FC = () => {
                     {label.name}
                   </option>
                 ))}
+              <option value={MY_SKILLS_FILTER}>{t("My Skills")}</option>
+              <option value={NO_LABELS_FILTER}>{t("None")}</option>
             </select>
             <select value={activePriorityFilter} onChange={(e) => setActivePriorityFilter(e.target.value)} style={{ padding: "6px" }}>
               <option value="">{t("All priorities")}</option>
@@ -3636,6 +3744,7 @@ export const App: React.FC = () => {
                 <option key={col.id} value={col.id}>{col.title}</option>
               ))}
             </select>
+            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><span aria-hidden="true" style={{ fontSize: "14px" }}>×</span></button>
           </div>
           <div style={{ flex: 1, minHeight: "120px", display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gridAutoRows: "1fr", gap: "6px" }}>
             {/* The Tray cell at day cell #0: hosts every task without a due date. */}
@@ -3815,7 +3924,42 @@ export const App: React.FC = () => {
       <div style={{ display: "flex", gap: "16px", height: "100%", minHeight: 0, alignItems: "stretch" }}>
         <div style={{ flex: "7 1 0px", minWidth: "320px", display: "flex", flexDirection: "column", gap: "10px" }}>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-            <input className="lynvo-search" placeholder={t("Search tasks...")} value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+            <div style={{ position: "relative" }}>
+              <input
+                className="lynvo-search"
+                placeholder={t("Search tasks...")}
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                style={{ paddingRight: searchTerm.length > 0 ? "26px" : undefined }}
+                aria-label={t("Search tasks")}
+              />
+              {searchTerm.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm("")}
+                  title={t("Clear search")}
+                  aria-label={t("Clear search")}
+                  style={{
+                    position: "absolute",
+                    right: "4px",
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    border: "none",
+                    background: "transparent",
+                    padding: "2px 4px",
+                    margin: 0,
+                    cursor: "pointer",
+                    color: "var(--vscode-descriptionForeground)",
+                    fontSize: "14px",
+                    lineHeight: 1,
+                    display: "inline-flex",
+                    alignItems: "center",
+                  }}
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
+            </div>
             <select value={activeFilterLabel} onChange={(e) => setActiveFilterLabel(e.target.value)} style={{ padding: "6px" }}>
               <option value="">{t("All labels")}</option>
               {boardData?.labels &&
@@ -3824,6 +3968,8 @@ export const App: React.FC = () => {
                     {label.name}
                   </option>
                 ))}
+              <option value={MY_SKILLS_FILTER}>{t("My Skills")}</option>
+              <option value={NO_LABELS_FILTER}>{t("None")}</option>
             </select>
             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px" }}>
               <option value="">{t("All statuses")}</option>
@@ -3831,6 +3977,7 @@ export const App: React.FC = () => {
                 <option key={col.id} value={col.id}>{col.title}</option>
               ))}
             </select>
+            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><span aria-hidden="true" style={{ fontSize: "14px" }}>×</span></button>
           </div>
           <div style={{ flex: 1, minHeight: "120px", display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gridAutoRows: "1fr", gap: "10px" }}>
             {PRIORITY_NAMES_ORDERED.map((name) => {
@@ -4269,6 +4416,10 @@ export const App: React.FC = () => {
               <DomainIcon />
             </button>
           </div>
+        </div>
+
+        <div style={{ fontSize: "10px", color: "var(--vscode-descriptionForeground)", marginBottom: "12px" }}>
+          {t("Search tip: type #skill:Label to filter by skill (e.g. #skill:UI, or #skill:UI #skill:R&D for several).")}
         </div>
 
         {!showAddDomain && (
@@ -5726,7 +5877,42 @@ export const App: React.FC = () => {
         {(currentView === "board" || currentView === "table") && (
         <div className="lynvo-actions">
           <div className="lynvo-filters">
-            <input className="lynvo-search" placeholder={t("Search tasks...")} value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+            <div style={{ position: "relative" }}>
+              <input
+                className="lynvo-search"
+                placeholder={t("Search tasks...")}
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                style={{ paddingRight: searchTerm.length > 0 ? "26px" : undefined }}
+                aria-label={t("Search tasks")}
+              />
+              {searchTerm.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm("")}
+                  title={t("Clear search")}
+                  aria-label={t("Clear search")}
+                  style={{
+                    position: "absolute",
+                    right: "4px",
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    border: "none",
+                    background: "transparent",
+                    padding: "2px 4px",
+                    margin: 0,
+                    cursor: "pointer",
+                    color: "var(--vscode-descriptionForeground)",
+                    fontSize: "14px",
+                    lineHeight: 1,
+                    display: "inline-flex",
+                    alignItems: "center",
+                  }}
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
+            </div>
             <select value={activeFilterLabel} onChange={(e) => setActiveFilterLabel(e.target.value)} style={{ padding: "6px" }}>
               <option value="">{t("All labels")}</option>
               {boardData?.labels &&
@@ -5735,6 +5921,8 @@ export const App: React.FC = () => {
                     {label.name}
                   </option>
                 ))}
+              <option value={MY_SKILLS_FILTER}>{t("My Skills")}</option>
+              <option value={NO_LABELS_FILTER}>{t("None")}</option>
             </select>
             <select value={activePriorityFilter} onChange={(e) => setActivePriorityFilter(e.target.value)} style={{ padding: "6px" }}>
               <option value="">{t("All priorities")}</option>
@@ -5742,6 +5930,7 @@ export const App: React.FC = () => {
                 <option key={p} value={p}>{t(p)}</option>
               ))}
             </select>
+            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><span aria-hidden="true" style={{ fontSize: "14px" }}>×</span></button>
           </div>
           {currentView === "board" && (
             <button

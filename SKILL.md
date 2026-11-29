@@ -741,7 +741,10 @@ The extension provides 9 panels accessible via the toolbar tabs (which ones are 
 - Checklist management (add, toggle, edit, delete items)
 - Task relations management (add/remove relations with type selector)
 - Column management (add, edit, reorder, delete)
-- Search and filter by label or priority
+- Search, and filter by priority or by label — the label filter also offers two special options: **My Skills** (tasks labelled with at least one of the active identity's skills; an All-Trade identity matches every task) and **None** (tasks carrying no label, free to be taken by anyone)
+- **Make it mine** (pickaxe) button on the task card header: assigns the task to the currently active identity; greyed out when no identity is active or the task is already assigned
+- The search field has a `×` to clear the search terms; the filters bar (Board, Calendar, Eisenhower) has a **Reset filters** `×` button that clears all task filters (search, label, priority, status)
+- The Identities panel documents the `#skill:Label` search syntax under its description, above the search bar
 - Task card shows: title, priority badge, labels, checklist progress, due date indicator, code reference indicator
 - **Workflow state buttons** on every task card (all card views): three fixed buttons in the order Backlog / Progress / Complete. The task's current state is greyed out and underlined (the "cursor"); clicking another state moves the task to that state's first matching column (states are derived from the `lynvo.completionColumns` / `lynvo.progressionColumns` settings); a state with no matching column is disabled
 
