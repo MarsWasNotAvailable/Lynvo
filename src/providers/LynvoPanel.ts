@@ -577,14 +577,14 @@ export class LynvoPanel {
   }
 
   /**
-   * Column-name fragments (lynvo.completionColumns setting) that offer the
+   * Column-name fragments (lynvo.columnsOfCompletions setting) that offer the
    * "remove linked TODO comments" nudge. An explicit empty list is honored
    * as "no column"; a missing/invalid value falls back to none as we cannot
    * guess what the end-user wants as completion column name.
    */
   private static getCompletionColumns(): string[] {
     try {
-      const raw = vscode.workspace.getConfiguration("lynvo").get<unknown>("completionColumns");
+      const raw = vscode.workspace.getConfiguration("lynvo").get<unknown>("columnsOfCompletions");
       if (!Array.isArray(raw)) {return [];}
       return raw
         .filter((entry): entry is string => typeof entry === "string")
@@ -596,7 +596,7 @@ export class LynvoPanel {
   }
 
   /**
-   * Column-name fragments (lynvo.progressionColumns setting) whose tasks are
+   * Column-name fragments (lynvo.columnsOfProgression setting) whose tasks are
    * considered Active / In Progress for the Insights "In progress" metric.
    * An explicit empty list is honored as "no column"; a missing/invalid value
    * falls back to none as we cannot guess what the end-user wants as
@@ -604,7 +604,7 @@ export class LynvoPanel {
    */
   private static getProgressionColumns(): string[] {
     try {
-      const raw = vscode.workspace.getConfiguration("lynvo").get<unknown>("progressionColumns");
+      const raw = vscode.workspace.getConfiguration("lynvo").get<unknown>("columnsOfProgression");
       if (!Array.isArray(raw)) {return [];}
       return raw
         .filter((entry): entry is string => typeof entry === "string")

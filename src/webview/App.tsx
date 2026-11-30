@@ -111,6 +111,33 @@ declare const acquireVsCodeApi: () => {
 };
 const vscode = acquireVsCodeApi();
 
+/**
+ * This component is meant to be used as a host for an embedded SVG.
+ * The outline is a square frame for the other 14x14 icon, that are
+ * scaled into the inner area. Nested <svg> element are valid SVG -
+ * and Chromium (which renders the webview) supports nested SVG.
+ * Usage: <OutlineIcon><EditIcon /></OutlineIcon>
+ */
+const Decoration = ({ children }: { children?: React.ReactNode }) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M2 8V22H22V8" />
+    <svg x="6" y="6" width="12" height="12" viewBox="0 0 14 14" overflow="visible">
+      {children}
+    </svg>
+  </svg>
+);
+
 const EditIcon = () => (
   <svg
     xmlns="http://www.w3.org/2000/svg"
@@ -125,6 +152,26 @@ const EditIcon = () => (
     aria-hidden="true"
   >
     <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
+  </svg>
+);
+
+// Cross glyph (x), used where an outlined "close/reset" icon is needed.
+const CrossIcon = () => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width="32"
+    height="32"
+    viewBox="0 0 32 32"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <line x1="7" y1="7" x2="25" y2="25" />
+    <line x1="25" y1="7" x2="7" y2="25" />
+    <rect x="2" y="2" width="28" height="28" rx="1" ry="1" />
   </svg>
 );
 
@@ -1415,10 +1462,10 @@ export const App: React.FC = () => {
   const [tableMode, setTableMode] = useState<TableMode>("rows");
   // Identity management (Manage Identities panel).
   const [activeIdentityId, setActiveIdentityId] = useState<string | undefined>(undefined);
-  // Column-name fragments (lynvo.completionColumns setting) that offer the
+  // Column-name fragments (lynvo.columnsOfCompletions setting) that offer the
   // "remove linked TODO comments" nudge, and are excluded from label usage counts.
   const [completionColumns, setCompletionColumns] = useState<string[]>([]);
-  // Column-name fragments (lynvo.progressionColumns setting) whose tasks are
+  // Column-name fragments (lynvo.columnsOfProgression setting) whose tasks are
   // considered Active / In Progress for the Insights "In progress" metric.
   const [progressionColumns, setProgressionColumns] = useState<string[]>([]);
   // Date format (lynvo.dateFormat setting) for due dates and timestamps;
@@ -3413,7 +3460,7 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div style={{ padding: "20px", backgroundColor: "var(--lynvo-panel)", borderRadius: "8px" }}>
+      <div style={{ flex: "1 1 0px", minHeight: 0, display: "flex", flexDirection: "column", padding: "20px", backgroundColor: "var(--lynvo-panel)", borderRadius: "8px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
           <h2 style={{ margin: 0 }}>{t("Manage Labels")}</h2>
           <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
@@ -3462,12 +3509,17 @@ export const App: React.FC = () => {
 
         <div
           style={{
-            maxHeight: "55vh",
+            flex: "1 1 auto",
+            minHeight: 0,
             overflowY: "auto",
+            overflowX: "auto",
             border: "1px solid var(--vscode-widget-border)",
             borderRadius: "6px",
           }}
         >
+          {/* Keeps the rows at a usable width on narrow windows:
+              the container above then scrolls horizontally instead of squashing. */}
+          <div style={{ minWidth: "480px" }}>
           {allLabels.length === 0 && (
             <div style={{ padding: "16px", color: "var(--vscode-descriptionForeground)" }}>
               {t("No labels yet. Add one below.")}
@@ -3583,6 +3635,7 @@ export const App: React.FC = () => {
             >
               <PlusIcon />
             </button>
+          </div>
           </div>
         </div>
       </div>
@@ -3701,7 +3754,7 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div style={{ display: "flex", gap: "16px", height: "100%", minHeight: 0, alignItems: "stretch" }}>
+      <div style={{ display: "flex", gap: "16px", height: "100%", minHeight: 0, alignItems: "stretch", overflowX: "auto" }}>
         <div style={{ flex: "7 1 0px", minWidth: "320px", display: "flex", flexDirection: "column", gap: "10px" }}>
           <select value={monthValue} onChange={(e) => onMonthChange(e.target.value)} style={{ padding: "6px" }}>
             {monthOptions.map((option) => (
@@ -3770,7 +3823,7 @@ export const App: React.FC = () => {
                 <option key={col.id} value={col.id}>{col.title}</option>
               ))}
             </select>
-            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><span aria-hidden="true" style={{ fontSize: "14px" }}>×</span></button>
+            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
           </div>
           <div style={{ flex: 1, minHeight: "120px", display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gridAutoRows: "1fr", gap: "6px" }}>
             {/* The Tray cell at day cell #0: hosts every task without a due date. */}
@@ -3950,7 +4003,7 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div style={{ display: "flex", gap: "16px", height: "100%", minHeight: 0, alignItems: "stretch" }}>
+      <div style={{ display: "flex", gap: "16px", height: "100%", minHeight: 0, alignItems: "stretch", overflowX: "auto" }}>
         <div style={{ flex: "7 1 0px", minWidth: "320px", display: "flex", flexDirection: "column", gap: "10px" }}>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
             <div style={{ position: "relative" }}>
@@ -4006,7 +4059,7 @@ export const App: React.FC = () => {
                 <option key={col.id} value={col.id}>{col.title}</option>
               ))}
             </select>
-            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><span aria-hidden="true" style={{ fontSize: "14px" }}>×</span></button>
+            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
           </div>
           <div style={{ flex: 1, minHeight: "120px", display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gridAutoRows: "1fr", gap: "10px" }}>
             {PRIORITY_NAMES_ORDERED.map((name) => {
@@ -5959,7 +6012,7 @@ export const App: React.FC = () => {
                 <option key={p} value={p}>{t(p)}</option>
               ))}
             </select>
-            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><span aria-hidden="true" style={{ fontSize: "14px" }}>×</span></button>
+            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
           </div>
           {currentView === "board" && (
             <button
@@ -6019,7 +6072,7 @@ export const App: React.FC = () => {
 	                className="lynvo-column"
 	              >
                 {editingColId === col.id ? (
-                  <div style={{ display: "flex", gap: "5px", marginBottom: "15px", alignItems: "center", backgroundColor: "var(--vscode-editor-background)", padding: "8px", borderRadius: "6px" }}>
+                  <div style={{ display: "flex", gap: "5px", marginBottom: "15px", alignItems: "center", backgroundColor: "var(--vscode-editor-background)", padding: "8px", borderRadius: "6px", position: "sticky", top: "-12px", zIndex: 5, boxShadow: "0 8px 12px -10px rgba(0, 0, 0, 0.75)" }}>
                     <button className="icon-btn" onClick={() => moveColumn(col.id, "left")}>{"<"}</button>
                     <input type="color" value={editColColor} onChange={(e) => setEditColColor(e.target.value)} title={t("Pick column color")} />
                     <input value={editColTitle} onChange={(e) => setEditColTitle(e.target.value)} style={{ flex: 1, padding: "4px", width: "100px" }} />
@@ -6038,7 +6091,7 @@ export const App: React.FC = () => {
                       <button type="button" className="icon-btn" onClick={() => vscode.postMessage({ command: "clearColumnTasks", colId: col.id })} title={t("Remove all tasks")} aria-label={t("Remove all tasks")} style={iconButtonStyle}><BroomIcon /></button>
                       <button type="button" className="icon-btn" onClick={cycleTaskView} title={t("Switch task view (currently {0})", taskView === "collapsed" ? t("Collapsed view") : taskView === "full" ? t("Full view") : t("Normal view"))} aria-label={t("Switch task view")} style={iconButtonStyle}><EyeIcon /></button>
                       <span aria-hidden="true" style={{ width: "1px", height: "18px", margin: "0 3px", backgroundColor: "var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))" }} />
-                      <button className="icon-btn" onClick={() => startEditingColumn(col)} title={t("Edit")} aria-label={t("Edit")} style={iconButtonStyle}><EditIcon /></button>
+                      <button className="icon-btn" onClick={() => startEditingColumn(col)} title={t("Edit")} aria-label={t("Edit")} style={iconButtonStyle}><Decoration><EditIcon /></Decoration></button>
                       <button className="icon-btn delete" onClick={() => vscode.postMessage({ command: "deleteColumn", colId: col.id })} title={t("Delete")} aria-label={t("Delete")} style={{ ...iconButtonStyle, color: "var(--vscode-errorForeground)" }}><DeleteIcon /></button>
                     </div>
                   </div>

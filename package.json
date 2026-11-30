@@ -197,7 +197,7 @@
           "default": true,
           "description": "%configuration.inCodeEditing.description%"
         },
-        "lynvo.completionColumns": {
+        "lynvo.columnsOfCompletions": {
           "type": "array",
           "items": {
             "type": "string"
@@ -205,9 +205,9 @@
           "default": [
             "Done"
           ],
-          "description": "%configuration.completionColumns.description%"
+          "description": "%configuration.columnsOfCompletions.description%"
         },
-        "lynvo.progressionColumns": {
+        "lynvo.columnsOfProgression": {
           "type": "array",
           "items": {
             "type": "string"
@@ -216,7 +216,7 @@
             "In Progress",
             "Doing"
           ],
-          "description": "%configuration.progressionColumns.description%"
+          "description": "%configuration.columnsOfProgression.description%"
         },
         "lynvo.visiblePanels": {
           "type": "array",
