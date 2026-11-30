@@ -1123,6 +1123,12 @@ export class DataManager {
     taskId: string,
     dueDate: number,
   ): Promise<void> {
+    // No-op guard: dropping a task on its own day cell changes nothing,
+    // so skip the save / sync-pending / activity entirely.
+    const current = await this.loadBoard();
+    if (!current?.tasks[taskId] || current.tasks[taskId].dueDate === dueDate) {
+      return;
+    }
     await this.mutateBoard(async (board) => {
       const task = board.tasks[taskId];
       if (!task) {return;}
@@ -1147,6 +1153,12 @@ export class DataManager {
   public static async deleteTaskDueDate(
     taskId: string
   ): Promise<void> {
+    // No-op guard: dropping a task that has no due date onto the Tray cell
+    // changes nothing, so skip the save / sync-pending / activity entirely.
+    const current = await this.loadBoard();
+    if (!current?.tasks[taskId] || current.tasks[taskId].dueDate === undefined) {
+      return;
+    }
     await this.mutateBoard(async (board) => {
       const task = board.tasks[taskId];
       if (!task) {return;}

@@ -181,6 +181,17 @@
           "default": "auto",
           "description": "%configuration.language.description%"
         },
+        "lynvo.dateFormat": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "yyyy/mm/dd",
+            "dd/mm/yyyy",
+            "mm/dd/yyyy"
+          ],
+          "default": "auto",
+          "description": "%configuration.dateFormat.description%"
+        },
         "lynvo.enableInCodeEditing": {
           "type": "boolean",
           "default": true,

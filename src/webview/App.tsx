@@ -498,7 +498,7 @@ const clampMapZoom = (value: number): number =>
 type CodeLinkState = "synced" | "diverged" | "broken";
 
 type WebviewInboundMessage =
-  | { command: "loadData"; data: LynvoBoard | null; remotePending?: boolean; codeLinkStates?: Record<string, CodeLinkState>; activeIdentityId?: string; completionColumns?: string[]; progressionColumns?: string[]; visiblePanels?: string[]; inCodeEditingEnabled?: boolean; taskView?: LynvoTaskView; bundle?: l10nJsonFormat }
+  | { command: "loadData"; data: LynvoBoard | null; remotePending?: boolean; codeLinkStates?: Record<string, CodeLinkState>; activeIdentityId?: string; completionColumns?: string[]; progressionColumns?: string[]; visiblePanels?: string[]; inCodeEditingEnabled?: boolean; dateFormat?: string; taskView?: LynvoTaskView; bundle?: l10nJsonFormat }
   | { command: "setCodeLinkStates"; states: Record<string, CodeLinkState> }
   | { command: "setRemotePending"; pending: boolean }
   | { command: "switchView"; view: LynvoView }
@@ -554,6 +554,7 @@ const parseInboundMessage = (value: unknown): WebviewInboundMessage | null => {
         ? (value.visiblePanels as unknown[]).filter((entry): entry is string => typeof entry === "string")
         : undefined,
       inCodeEditingEnabled: typeof value.inCodeEditingEnabled === "boolean" ? value.inCodeEditingEnabled : undefined,
+      dateFormat: typeof value.dateFormat === "string" ? value.dateFormat : undefined,
       taskView: isLynvoTaskView(value.taskView) ? value.taskView : undefined,
       bundle: isRecord(value.bundle) ? (value.bundle as l10nJsonFormat) : undefined,
     };
@@ -595,9 +596,23 @@ const priorityColors: Record<Priority, string> = {
 };
 
 
-const formatDateTime = (timestamp: number) => {
+/** Formats a timestamp as a date-only string, honoring the lynvo.dateFormat setting. */
+const formatDateString = (timestamp: number, dateFormat: string = "auto"): string => {
   const date = new Date(timestamp);
-  return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  switch (dateFormat) {
+    case "yyyy/mm/dd": return `${yyyy}/${mm}/${dd}`;
+    case "dd/mm/yyyy": return `${dd}/${mm}/${yyyy}`;
+    case "mm/dd/yyyy": return `${mm}/${dd}/${yyyy}`;
+    default: return date.toLocaleDateString();
+  }
+};
+
+const formatDateTime = (timestamp: number, dateFormat: string = "auto") => {
+  const date = new Date(timestamp);
+  return `${formatDateString(timestamp, dateFormat)} ${date.toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
   })}`;
@@ -891,6 +906,7 @@ const lynvoStyles = `
     /* Code link present but "Enable In-Code Editing" is off: link-only, no propagation. */
     --lynvo-code-link-detached: var(--vscode-charts-blue, #58a6ff);
     --lynvo-radius: 8px;
+    --lynvo-calendar-day: #5996b27a;
   }
 
   * { box-sizing: border-box; }
@@ -1405,6 +1421,9 @@ export const App: React.FC = () => {
   // Column-name fragments (lynvo.progressionColumns setting) whose tasks are
   // considered Active / In Progress for the Insights "In progress" metric.
   const [progressionColumns, setProgressionColumns] = useState<string[]>([]);
+  // Date format (lynvo.dateFormat setting) for due dates and timestamps;
+  // "auto" follows the system locale.
+  const [dateFormat, setDateFormat] = useState<string>("auto");
   // Panel names (lynvo.visiblePanels setting) accessible from the top bar.
   // An empty list keeps all panels visible so that the board is never without any view.
   const [visiblePanels, setVisiblePanels] = useState<string[]>([]);
@@ -1608,6 +1627,9 @@ export const App: React.FC = () => {
         }
         if (message.progressionColumns) {
           setProgressionColumns(message.progressionColumns);
+        }
+        if (message.dateFormat) {
+          setDateFormat(message.dateFormat);
         }
         if (message.visiblePanels) {
           setVisiblePanels(message.visiblePanels);
@@ -3044,7 +3066,7 @@ export const App: React.FC = () => {
                     color: isOverdue ? "#f85149" : "var(--vscode-descriptionForeground)",
                   }}
                 >
-	                  {new Date(dueDate).toLocaleDateString()}
+	                  {formatDateString(dueDate, dateFormat)}
                 </span>
               )}
               {checklistProgress.total > 0 && (
@@ -3274,14 +3296,14 @@ export const App: React.FC = () => {
                   <div style={{ fontSize: "10px", fontWeight: 700, color: "var(--vscode-descriptionForeground)", marginBottom: "2px" }}>{t("Created by")}</div>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: "10px" }}>
                     <span>{identityName(task.createdBy) || t("Anonymous")}</span>
-                    <span style={{ color: "var(--vscode-descriptionForeground)", whiteSpace: "nowrap" }}>{formatDateTime(task.createdAt)}</span>
+                    <span style={{ color: "var(--vscode-descriptionForeground)", whiteSpace: "nowrap" }}>{formatDateTime(task.createdAt, dateFormat)}</span>
                   </div>
                 </div>
                 <div>
                   <div style={{ fontSize: "10px", fontWeight: 700, color: "var(--vscode-descriptionForeground)", marginBottom: "2px" }}>{t("Last modified by")}</div>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: "10px" }}>
                     <span>{identityName(task.lastModifiedBy) || t("Anonymous")}</span>
-                    <span style={{ color: "var(--vscode-descriptionForeground)", whiteSpace: "nowrap" }}>{formatDateTime(task.updatedAt)}</span>
+                    <span style={{ color: "var(--vscode-descriptionForeground)", whiteSpace: "nowrap" }}>{formatDateTime(task.updatedAt, dateFormat)}</span>
                   </div>
                 </div>
               </div>
@@ -3302,11 +3324,11 @@ export const App: React.FC = () => {
                 </span>
                 <div style={{ textAlign: "right", color: "var(--vscode-descriptionForeground)" }}>
                   {taskView === "collapsed" ? (
-                    dueDate ? <div>{new Date(dueDate).toLocaleDateString()}</div> : null
+                    dueDate ? <div>{formatDateString(dueDate, dateFormat)}</div> : null
                   ) : (
                     <>
-                      <div>{formatDateTime(task.createdAt)}</div>
-                      {isEdited && <div>✎ {formatDateTime(task.updatedAt)}</div>}
+                      <div>{formatDateTime(task.createdAt, dateFormat)}</div>
+                      {isEdited && <div>✎ {formatDateTime(task.updatedAt, dateFormat)}</div>}
                     </>
                   )}
                 </div>
@@ -3589,11 +3611,16 @@ export const App: React.FC = () => {
     // "no due date space" (Tray).
     const isPastDay = !isTrayCell && selectedDay < startOfDayLocal(Date.now());
 
+    // The status filter is applied once, up front, so that the tasks list,
+    // the day-cell badges, and the Tray badge all reflect the same filtered set.
+    const statusFiltered = filteredTasks.filter(
+      (task) => statusFilter === "" || task.status === statusFilter,
+    );
+
     // Tasks shown in the right pane: those of the selected day,
     // or the tasks with no due date when the Tray Cell is selected;
-    // optionally filtered by status (backlog vs progress vs complete).
-    // Built from filteredTasks so the search / labels / priorities filters apply here too.
-    const tasksOfTheDay = filteredTasks
+    // the search / labels / priorities / statuses filters apply here too.
+    const tasksOfTheDay = statusFiltered
       .filter((task) =>
         isTrayCell
           ? typeof task.dueDate !== "number"
@@ -3601,13 +3628,12 @@ export const App: React.FC = () => {
             task.dueDate >= selectedDay &&
             task.dueDate < selectionEndExclusive,
       )
-      .filter((task) => statusFilter === "" || task.status === statusFilter)
       .sort((a, b) => (a.position ?? a.createdAt) - (b.position ?? b.createdAt));
 
     // Filtered per-day counts: the cell indicators reflect the results
     // from the active filters, not the absolute task counts.
     const filteredByDay = new Map<number, number>();
-    for (const task of filteredTasks) {
+    for (const task of statusFiltered) {
       if (typeof task.dueDate !== "number") {continue;}
       const key = startOfDayLocal(task.dueDate);
       filteredByDay.set(key, (filteredByDay.get(key) || 0) + 1);
@@ -3637,7 +3663,7 @@ export const App: React.FC = () => {
     ];
 
     // How many (filtered) tasks have no due date (for countBadge indicator on the Tray cell).
-    const noDueDateCount = filteredTasks.filter((task) => typeof task.dueDate !== "number").length;
+    const noDueDateCount = statusFiltered.filter((task) => typeof task.dueDate !== "number").length;
 
     const monthValue = `${calendarYear}-${calendarMonth}`;
     const onMonthChange = (value: string) => {
@@ -3777,6 +3803,8 @@ export const App: React.FC = () => {
             {cells.slice(1).map((cell) => {
               const count = filteredByDay.get(cell.ts) || 0;
               const isSelected = cell.ts >= selectedDay && cell.ts <= lastSelectedDay;
+              // The current day gets a subtle tint so the user has a visual anchor.
+              const isToday = cell.ts === startOfDayLocal(Date.now());
               return (
                 <button
                   key={cell.ts}
@@ -3787,6 +3815,7 @@ export const App: React.FC = () => {
                   style={{
                     position: "relative",
                     border: cellBorder(isSelected),
+                    backgroundColor: isToday ? "var(--lynvo-calendar-day)" : undefined,
                     borderRadius: "6px",
                     padding: "4px",
                     minHeight: "40px",
@@ -5393,7 +5422,7 @@ export const App: React.FC = () => {
                           {task.title}
                           <small>
                             {column?.title || t("No column")}
-                            {task.dueDate ? ` · ${new Date(task.dueDate).toLocaleDateString()}` : ""}
+                            {task.dueDate ? ` · ${formatDateString(task.dueDate, dateFormat)}` : ""}
                             {relationCount ? ` · ${t("{0} links", relationCount)}` : ""}
                           </small>
                         </span>
@@ -5412,7 +5441,7 @@ export const App: React.FC = () => {
                 <h3>{selectedTask.title}</h3>
                 <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px", marginBottom: "10px" }}>
                   {selectedColumn?.title || t("No column")} · {t(selectedTask.priority)}
-                  {selectedTask.dueDate ? ` · ${new Date(selectedTask.dueDate).toLocaleDateString()}` : ""}
+                  {selectedTask.dueDate ? ` · ${formatDateString(selectedTask.dueDate, dateFormat)}` : ""}
                 </div>
                 <button
                   onClick={() => {
@@ -5560,7 +5589,7 @@ export const App: React.FC = () => {
                         {t(task.priority).toUpperCase()}
                       </td>
                       <td style={{ padding: "10px", verticalAlign: "top", fontSize: "12px", color: task.dueDate && task.dueDate < Date.now() ? "#f85149" : "var(--vscode-foreground)" }}>
-                        {task.dueDate ? new Date(task.dueDate).toLocaleDateString() : "—"}
+                        {task.dueDate ? formatDateString(task.dueDate, dateFormat) : "—"}
                       </td>
                       <td style={{ padding: "10px", verticalAlign: "top", fontSize: "12px" }}>
                         {checklistProgress.total
@@ -5571,7 +5600,7 @@ export const App: React.FC = () => {
                         {getRelationCount(task) || "—"}
                       </td>
                       <td style={{ padding: "10px", verticalAlign: "top", fontSize: "11px", color: "var(--vscode-descriptionForeground)" }}>
-                        {formatDateTime(task.updatedAt)}
+                        {formatDateTime(task.updatedAt, dateFormat)}
                       </td>
                     </tr>
                   );
@@ -5696,7 +5725,7 @@ export const App: React.FC = () => {
                   </div>
                 </div>
                 <div style={{ fontSize: "11px", color: "var(--vscode-descriptionForeground)", whiteSpace: "nowrap" }}>
-                  {formatDateTime(item.createdAt)}
+                  {formatDateTime(item.createdAt, dateFormat)}
                 </div>
               </div>
             );
@@ -5725,7 +5754,7 @@ export const App: React.FC = () => {
                   </div>
                 </div>
                 <div style={{ fontSize: "11px", color: "var(--vscode-descriptionForeground)" }}>
-                  {formatDateTime(conflict.createdAt)}
+                  {formatDateTime(conflict.createdAt, dateFormat)}
                 </div>
 	              </div>
 	              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "10px" }}>

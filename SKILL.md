@@ -746,6 +746,7 @@ The extension provides 9 panels accessible via the toolbar tabs (which ones are 
 - The search field has a `×` to clear the search terms; the filters bar (Board, Calendar, Eisenhower) has a **Reset filters** `×` button that clears all task filters (search, label, priority, status)
 - The Identities panel documents the `#skill:Label` search syntax under its description, above the search bar
 - Task card shows: title, priority badge, labels, checklist progress, due date indicator, code reference indicator
+- Due dates and timestamps are formatted per the `lynvo.dateFormat` setting: `auto` (follow the system locale) or a fixed format (`yyyy/mm/dd`, `dd/mm/yyyy`, `mm/dd/yyyy`)
 - **Workflow state buttons** on every task card (all card views): three fixed buttons in the order Backlog / Progress / Complete. The task's current state is greyed out and underlined (the "cursor"); clicking another state moves the task to that state's first matching column (states are derived from the `lynvo.completionColumns` / `lynvo.progressionColumns` settings); a state with no matching column is disabled
 
 ### Table View Features

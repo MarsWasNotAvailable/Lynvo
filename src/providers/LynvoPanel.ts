@@ -616,6 +616,24 @@ export class LynvoPanel {
   }
 
   /**
+   * Date format (lynvo.dateFormat setting) for due dates and timestamps in the
+   * webview: "auto" (follow the system locale), "yyyy/mm/dd", "dd/mm/yyyy",
+   * or "mm/dd/yyyy"; anything else falls back to "auto".
+   */
+  private static getDateFormat(): string {
+    const allowed = new Set(["auto", "yyyy/mm/dd", "dd/mm/yyyy", "mm/dd/yyyy"]);
+    try {
+      const raw = vscode.workspace.getConfiguration("lynvo").get<unknown>("dateFormat");
+      if (typeof raw === "string" && allowed.has(raw.trim().toLowerCase())) {
+        return raw.trim().toLowerCase();
+      }
+    } catch {
+      // fall through to the default
+    }
+    return "auto";
+  }
+
+  /**
    * Whether a panel is hidden by the lynvo.visiblePanels setting.
    * Matching is case-insensitive, on the panel id or its English name;
    * an empty list keeps all panels visible.
@@ -670,6 +688,7 @@ export class LynvoPanel {
         progressionColumns: LynvoPanel.getProgressionColumns(),
         visiblePanels: LynvoPanel.getVisiblePanels(),
         inCodeEditingEnabled: isInCodeEditingEnabled(),
+        dateFormat: LynvoPanel.getDateFormat(),
         taskView: LynvoPanel.getTaskView(),
       });
     }
@@ -879,6 +898,7 @@ export class LynvoPanel {
               progressionColumns: LynvoPanel.getProgressionColumns(),
               visiblePanels: LynvoPanel.getVisiblePanels(),
               inCodeEditingEnabled: isInCodeEditingEnabled(),
+              dateFormat: LynvoPanel.getDateFormat(),
               taskView: LynvoPanel.getTaskView(),
               // Include the current bundle so that a (re)initialized webview
               // (e.g. after VS Code re-navigated it to its seed HTML)
