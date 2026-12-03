@@ -11,7 +11,9 @@ import type { LynvoBoard, LynvoTask, LynvoTaskRelation, LynvoTaskRelationType } 
  *  - A task's `blocks` list is *derived*:
  *    every task whose stored `blocked-by` points back at it.
  *
- * `related` and `duplicates` keep their stored direction (source -> target).
+ * `related` and `duplicates` keep their stored direction (source -> target),
+ * but are *displayed* on both endpoints (derived reverse views),
+ * so the edge is visible and breakable from either task.
  */
 
 /** A stored relation's type is always one of these (`blocks` is derived only). */
@@ -47,7 +49,10 @@ export function canonicalizeRelation(
 
 /**
  * The full relation set for a task: its own stored relations
- * (blocked-by / related / duplicates) plus its derived `blocks`.
+ * (blocked-by / related / duplicates) plus its derived edges:
+ *  - `blocks`: every other task that is `blocked-by` this task;
+ *  - reverse `related` / `duplicates` stored by the counterpart task,
+ *    since those edges are symmetric and visible from both endpoints.
  */
 export function fullRelationsForTask(
   board: LynvoBoard,
@@ -66,20 +71,26 @@ export function fullRelationsForTask(
     });
   }
 
-  // Derived `blocks`: every other task that is `blocked-by` this task.
+  // Derived edges stored on the counterpart task:
+  //  - `blocks`: every other task that is `blocked-by` this task;
+  //  - reverse `related` / `duplicates`: symmetric edges shown from both ends.
   for (const other of Object.values(tasks)) {
     if (other.id === taskId) {continue;}
     for (const relation of other.relations || []) {
-      if (relation.type === "blocked-by" && relation.targetTaskId === taskId) {
-        views.push({
-          type: "blocks",
-          targetTaskId: other.id,
-          ownerId: other.id,
-          relationId: relation.id,
-          derived: true,
-        });
-        break; // one edge per other task
-      }
+      const isReciprocalBlock = relation.type === "blocked-by" && relation.targetTaskId === taskId;
+      const isSymmetricEdge =
+        (relation.type === "related" || relation.type === "duplicates") &&
+        relation.targetTaskId === taskId;
+      if (!isReciprocalBlock && !isSymmetricEdge) {continue;}
+      views.push({
+        type: isReciprocalBlock ? "blocks" : relation.type,
+        targetTaskId: other.id,
+        ownerId: other.id,
+        relationId: relation.id,
+        derived: true,
+      });
+      // A pair carries at most one stored edge (any type), so one derived view per other task.
+      break;
     }
   }
 
@@ -124,8 +135,10 @@ export function canonicalEdgeKey(
 /**
  * Map a displayed relation (as seen on `taskId`)
  * to the canonical edge key that stores it.
- * `blocks` is derived and lives on the target task;
- * the other types are stored on `taskId` itself.
+ *  - `blocks` is derived and lives on the target task;
+ *  - `related` / `duplicates` are symmetric, so the key is order-insensitive
+ *    (both endpoints - own or reverse view - produce the same key);
+ *  - the other types are stored on `taskId` itself.
  */
 export function relationEdgeKey(
   taskId: string,
@@ -135,6 +148,10 @@ export function relationEdgeKey(
   if (type === "blocks") {
     // "taskId blocks targetId" is stored on targetId as blocked-by -> taskId.
     return canonicalEdgeKey(targetId, "blocked-by", taskId);
+  }
+  if (type === "related" || type === "duplicates") {
+    const [first, second] = [taskId, targetId].sort();
+    return `${first}::${type}::${second}`;
   }
   return canonicalEdgeKey(taskId, type, targetId);
 }
@@ -187,21 +204,17 @@ export function planRelationChanges(
 
 /**
  * The counterpart task IDs whose in-code comment also carries one of the changed edges
- * (`blocks`/`blocked-by` are reciprocal and render on both sides),
+ * (`blocks`/`blocked-by` are reciprocal, and `related`/`duplicates` render on both sides),
  * so their comments must be refreshed too.
  */
 export function findChangedCounterpartIds(plan: RelationChangePlan): Set<string> {
   // strings (primitive type) are compared by value for uniqueness
   const uniqueTaskIds = new Set<string>();
   for (const subtractive of plan.edgeToRemove) {
-    if (subtractive.type === "blocks" || subtractive.type === "blocked-by") {
-      uniqueTaskIds.add(subtractive.targetTaskId);
-    }
+    uniqueTaskIds.add(subtractive.targetTaskId);
   }
   for (const additive of plan.edgeToAdd) {
-    if (additive.type === "blocks" || additive.type === "blocked-by") {
-      uniqueTaskIds.add(additive.targetTaskId);
-    }
+    uniqueTaskIds.add(additive.targetTaskId);
   }
   return uniqueTaskIds;
 }

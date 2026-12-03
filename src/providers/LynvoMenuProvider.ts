@@ -38,6 +38,12 @@ export class LynvoMenuProvider
       icon: "split-vertical",
     },
     {
+      label: "Open Map",
+      command: "lynvo.openMap",
+      tooltip: "Open the task map view (draggable nodes and relations)",
+      icon: "map",
+    },
+    {
       label: "Open Calendar",
       command: "lynvo.openCalendar",
       tooltip: "Open the calendar view of the tasks",

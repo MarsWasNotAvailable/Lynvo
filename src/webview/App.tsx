@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { setWebviewLanguage, t } from "./i18n";
+import { getWebviewLanguage, setWebviewLanguage, t } from "./i18n";
 import type { l10nJsonFormat } from "@vscode/l10n";
 import {
   ALL_TRADE_SKILL,
@@ -19,7 +19,7 @@ import {
   LynvoTaskView,
 } from "../types";
 import type { LynvoView, Priority } from "../types";
-import { fullRelationsForTask, hasRelationBetween } from "../relationModel";
+import { fullRelationsForTask, hasRelationBetween, relationEdgeKey } from "../relationModel";
 import { renderToStaticMarkup } from "react-dom/server";
 
 type WebviewOutboundMessage =
@@ -519,7 +519,29 @@ const LinkIcon = () => (
   </svg>
 );
 
-type TableMode = "rows" | "map";
+// Chain-link with a slash for the Map panel's "Break connection" button.
+const BreakLinkIcon = () => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width="14"
+    height="14"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    <line x1="4" y1="4" x2="20" y2="20" />
+  </svg>
+);
+
+// Table panel sortable column headers.
+type TableSortKey = "task" | "status" | "priority" | "due" | "checklist" | "relations" | "updated";
+
 type MapNodePosition = { x: number; y: number };
 type MapDragState = {
   taskId: string;
@@ -533,8 +555,10 @@ type MapPanState = {
   startY: number;
   startOffsetX: number;
   startOffsetY: number;
+  moved: boolean;
 };
 
+// Map Panel Zoom configurations:
 const minMapZoom = 0.55;
 const maxMapZoom = 1.85;
 const mapZoomStep = 0.15;
@@ -545,12 +569,12 @@ const clampMapZoom = (value: number): number =>
 type CodeLinkState = "synced" | "diverged" | "broken";
 
 type WebviewInboundMessage =
-  | { command: "loadData"; data: LynvoBoard | null; remotePending?: boolean; codeLinkStates?: Record<string, CodeLinkState>; activeIdentityId?: string; completionColumns?: string[]; progressionColumns?: string[]; visiblePanels?: string[]; inCodeEditingEnabled?: boolean; dateFormat?: string; taskView?: LynvoTaskView; bundle?: l10nJsonFormat }
+  | { command: "loadData"; data: LynvoBoard | null; remotePending?: boolean; codeLinkStates?: Record<string, CodeLinkState>; activeIdentityId?: string; completionColumns?: string[]; progressionColumns?: string[]; visiblePanels?: string[]; inCodeEditingEnabled?: boolean; dateFormat?: string; taskView?: LynvoTaskView; bundle?: l10nJsonFormat; lang?: string }
   | { command: "setCodeLinkStates"; states: Record<string, CodeLinkState> }
   | { command: "setRemotePending"; pending: boolean }
   | { command: "switchView"; view: LynvoView }
   | { command: "createTaskResult"; success: boolean; error?: string }
-  | { command: "setLanguage"; bundle: l10nJsonFormat }
+  | { command: "setLanguage"; bundle: l10nJsonFormat; lang?: string }
   | { command: "identityResult"; success: boolean; error?: string };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -604,6 +628,7 @@ const parseInboundMessage = (value: unknown): WebviewInboundMessage | null => {
       dateFormat: typeof value.dateFormat === "string" ? value.dateFormat : undefined,
       taskView: isLynvoTaskView(value.taskView) ? value.taskView : undefined,
       bundle: isRecord(value.bundle) ? (value.bundle as l10nJsonFormat) : undefined,
+      lang: typeof value.lang === "string" ? value.lang : undefined,
     };
   }
   if (value.command === "setCodeLinkStates") {
@@ -623,7 +648,11 @@ const parseInboundMessage = (value: unknown): WebviewInboundMessage | null => {
     };
   }
   if (value.command === "setLanguage" && isRecord(value.bundle)) {
-    return { command: "setLanguage", bundle: value.bundle as l10nJsonFormat };
+    return {
+      command: "setLanguage",
+      bundle: value.bundle as l10nJsonFormat,
+      lang: typeof value.lang === "string" ? value.lang : undefined,
+    };
   }
   if (value.command === "identityResult") {
     return {
@@ -691,12 +720,13 @@ const startOfDayLocal = (ts: number): number => {
 const isSameLocalDay = (a?: number, b?: number): boolean =>
   Boolean(a && b && startOfDayLocal(a) === startOfDayLocal(b));
 
-/** Sentinel "column" ids used while the Create Task form is open from a panel's
+/** Sentinel "column" IDs used while the Create Task form is open from a panel's
  * task list (the form is then not attached to a board column). One per panel so
- * the two can be targeted independently (different target column, prefill,...).
+ * that each can be targeted independently (different target column, prefill,...).
  * Never sent to the host: submitNewTask resolves them to a real column first. */
 const CALENDAR_CREATE_SENTINEL = "lynvo-calendar";
 const EISENHOWER_CREATE_SENTINEL = "lynvo-eisenhower";
+const MAP_CREATE_SENTINEL = "lynvo-map";
 
 // The index of the Tray Cell (storing "tasks with no due date") is Cell #0.
 // Any real day is a non-zero local-midnight timestamp.
@@ -752,28 +782,59 @@ const getDueState = (task: LynvoTask): "none" | "future" | "soon" | "overdue" =>
   return task.dueDate - now < 1000 * 60 * 60 * 24 * 3 ? "soon" : "future";
 };
 
-const hashTaskId = (taskId: string): number =>
-  taskId.split("").reduce((acc, char) => (acc * 31 + char.charCodeAt(0)) % 100000, 17);
+// Detect macOS so UI hints can show the correct modifier key (Cmd vs Ctrl).
+const isMacOS = (): boolean =>
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/.test((navigator as { platform?: string }).platform || navigator.userAgent);
 
-const getDefaultMapPosition = (
-  task: LynvoTask,
-  taskIndex: number,
+// The modifier key word for the current UI: Cmd on macOS,
+// Strg in the German UI, Ctrl everywhere else.
+const getModifierKeyLabel = (): string =>
+  isMacOS() ? "Cmd" : getWebviewLanguage() === "de" ? "Strg" : "Ctrl";
+
+/**
+ * A tidy, overlap-free layout for the Map nodes:
+ * one vertical "swim lane" per Board column (tasks stacked in board order,
+ * each lane's stack centered vertically), lanes spread evenly across the canvas.
+ * Used both as the default placement of untouched nodes and by the "Tidy up" action.
+ */
+const tidyMapLayout = (
+  tasks: LynvoTask[],
   columns: LynvoColumn[],
-  mapWidth: number,
-  mapHeight: number,
-): MapNodePosition => {
-  const hash = hashTaskId(task.id);
-  const columnIndex = Math.max(0, columns.findIndex((column) => column.id === task.status));
-  const columnRatio = columns.length <= 1 ? 0.5 : columnIndex / Math.max(columns.length - 1, 1);
-  const wave = Math.sin((hash % 360) * (Math.PI / 180));
-  const ring = 90 + (hash % 260);
-  const x = 160 + columnRatio * (mapWidth - 320) + wave * 80;
-  const y = mapHeight / 2 + Math.cos(taskIndex * 1.8 + hash) * ring;
+): { positions: Record<string, MapNodePosition>; width: number; height: number } => {
+  const laneSpacing = 320;
+  const rowSpacing = 96;
+  const margin = 140;
 
-  return {
-    x: Math.max(90, Math.min(mapWidth - 90, x)),
-    y: Math.max(90, Math.min(mapHeight - 90, y)),
-  };
+  // One lane per column; tasks whose column no longer exists land in the first lane.
+  const lanes: LynvoTask[][] = columns.map((column) =>
+    tasks.filter((task) => task.status === column.id),
+  );
+  for (const task of tasks) {
+    if (!columns.some((column) => column.id === task.status)) {
+      lanes[0].push(task);
+    }
+  }
+
+  const laneCount = Math.max(lanes.length, 1);
+  const width = Math.max(1180, margin * 2 + (laneCount - 1) * laneSpacing + 240);
+  const maxRows = Math.max(1, ...lanes.map((lane) => lane.length));
+  const height = Math.max(720, margin * 2 + (maxRows - 1) * rowSpacing + 160);
+
+  const usableWidth = width - margin * 2;
+  const positions: Record<string, MapNodePosition> = {};
+  lanes.forEach((lane, laneIndex) => {
+    const x = laneCount === 1 ? width / 2 : margin + usableWidth * (laneIndex / (laneCount - 1));
+    const yStart = height / 2 - ((lane.length - 1) / 2) * rowSpacing;
+    lane.forEach((task, rowIndex) => {
+      positions[task.id] = {
+        x: Math.max(90, Math.min(width - 90, x)),
+        y: Math.max(70, Math.min(height - 70, yStart + rowIndex * rowSpacing)),
+      };
+    });
+  });
+
+  return { positions, width, height };
 };
 
 const sanitizeMarkdownHref = (href: string): string | null => {
@@ -1206,45 +1267,6 @@ const lynvoStyles = `
     color: #f85149;
   }
 
-  .lynvo-table-shell {
-    flex: 1;
-    min-height: 0;
-    display: grid;
-    grid-template-rows: auto 1fr;
-    gap: 10px;
-  }
-
-  .lynvo-view-switcher {
-    display: inline-flex;
-    width: max-content;
-    gap: 4px;
-    padding: 3px;
-    border: 1px solid var(--lynvo-border);
-    border-radius: var(--lynvo-radius);
-    background: var(--lynvo-panel);
-  }
-
-  .lynvo-view-switcher button {
-    min-height: 26px;
-    padding: 4px 10px;
-    border: 0;
-    background: transparent;
-    color: var(--vscode-descriptionForeground);
-  }
-
-  .lynvo-view-switcher button.active {
-    background: var(--vscode-button-background);
-    color: var(--vscode-button-foreground);
-  }
-
-  .lynvo-map-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
   .lynvo-map-controls {
     display: inline-flex;
     align-items: center;
@@ -1266,13 +1288,6 @@ const lynvoStyles = `
     text-align: center;
     font-size: 11px;
     color: var(--vscode-descriptionForeground);
-  }
-
-  .lynvo-map-layout {
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 280px;
-    gap: 10px;
   }
 
   .lynvo-task-map {
@@ -1306,6 +1321,15 @@ const lynvoStyles = `
     min-height: 100%;
   }
 
+  /* While a zoom change animates, the pan (translate) shares EXACTLY the canvas's
+     scale transition (same 120ms ease curve): the anchored center point then stays
+     fixed during the transition, so that the zoom glides instead of shaking.
+     The class is temporary (removed 130ms later or as soon as a pan starts),
+     so dragging the background always tracks the pointer 1:1. */
+  .lynvo-task-map-zoom-surface.zoom-anim {
+    transition: transform 120ms ease;
+  }
+
   .lynvo-task-map-canvas {
     position: relative;
     min-width: 100%;
@@ -1324,24 +1348,53 @@ const lynvoStyles = `
 
   .lynvo-map-node {
     position: absolute;
-    width: 118px;
-    height: 118px;
-    min-height: 118px;
-    padding: 14px;
+    max-width: 220px;
+    padding: 7px 14px 7px 11px;
     border-radius: 999px;
     transform: translate(-50%, -50%);
-    display: grid;
-    place-items: center;
-    text-align: center;
-    font-size: 11px;
-    font-weight: 700;
-    line-height: 1.25;
-    word-break: break-word;
-    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+    background: var(--vscode-editor-background);
+    color: var(--vscode-foreground);
     cursor: grab;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 18px 36px rgba(0, 0, 0, 0.28);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
     transition: transform 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
     touch-action: none;
+  }
+
+  .lynvo-map-node-dot {
+    flex-shrink: 0;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+  }
+
+  .lynvo-map-node-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 180px;
+  }
+
+  .lynvo-map-node-title {
+    font-size: 12px;
+    font-weight: 650;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lynvo-map-node-status {
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--vscode-descriptionForeground);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .lynvo-map-node:hover,
@@ -1354,11 +1407,6 @@ const lynvoStyles = `
     cursor: grabbing;
   }
 
-  .lynvo-map-node.link-source {
-    outline: 2px solid var(--vscode-focusBorder);
-    outline-offset: 5px;
-  }
-
   .lynvo-map-node.overdue {
     opacity: 0.68;
     box-shadow: 0 0 0 4px rgba(248, 81, 73, 0.22), 0 10px 24px rgba(0, 0, 0, 0.28);
@@ -1369,34 +1417,12 @@ const lynvoStyles = `
     box-shadow: 0 0 0 4px rgba(210, 153, 34, 0.22), 0 10px 24px rgba(0, 0, 0, 0.28);
   }
 
-  .lynvo-map-node small {
-    display: block;
-    margin-top: 4px;
-    font-size: 9px;
-    font-weight: 700;
-    opacity: 0.9;
-  }
-
   .lynvo-map-empty {
     height: 100%;
     min-height: 320px;
     display: grid;
     place-items: center;
     color: var(--vscode-descriptionForeground);
-  }
-
-  .lynvo-map-panel {
-    min-height: 0;
-    overflow: auto;
-    border: 1px solid var(--lynvo-border);
-    border-radius: var(--lynvo-radius);
-    background: var(--lynvo-panel);
-    padding: 12px;
-  }
-
-  .lynvo-map-panel h3 {
-    margin: 0 0 6px;
-    font-size: 14px;
   }
 
   .lynvo-relation-row {
@@ -1416,11 +1442,6 @@ const lynvoStyles = `
     font-size: 11px;
   }
 
-  .lynvo-danger-button {
-    color: #f85149;
-    border-color: rgba(248, 81, 73, 0.45);
-  }
-
   @media (max-width: 820px) {
     .lynvo-shell {
       padding: 10px;
@@ -1436,10 +1457,6 @@ const lynvoStyles = `
 
     .lynvo-search {
       width: min(100%, 260px);
-    }
-
-    .lynvo-map-layout {
-      grid-template-columns: 1fr;
     }
   }
 `;
@@ -1459,7 +1476,6 @@ export const App: React.FC = () => {
     [langVersion],
   );
   const [activeView, setActiveView] = useState<LynvoView>(LYNVO_PANELS_VISIBLE_FALLBACK);
-  const [tableMode, setTableMode] = useState<TableMode>("rows");
   // Identity management (Manage Identities panel).
   const [activeIdentityId, setActiveIdentityId] = useState<string | undefined>(undefined);
   // Column-name fragments (lynvo.columnsOfCompletions setting) that offer the
@@ -1519,13 +1535,35 @@ export const App: React.FC = () => {
   const [domainInputType, setDomainInputType] = useState<"text" | "thirdparty">("text");
   const [domainName, setDomainName] = useState("");
   const [domainProvider, setDomainProvider] = useState("github");
-  const [mapLinkSourceId, setMapLinkSourceId] = useState<string | null>(null);
   const [selectedMapTaskId, setSelectedMapTaskId] = useState<string | null>(null);
-  const [isMapLinkMode, setIsMapLinkMode] = useState(false);
+  // The Map panel's pending connection operation: the relation type a Ctrl/Cmd+click creates.
+  const [mapRelationMode, setMapRelationMode] = useState<LynvoTaskRelationType>("related");
   const [mapNodePositions, setMapNodePositions] = useState<Record<string, MapNodePosition>>({});
   const [mapZoom, setMapZoom] = useState(1);
   const [isMapPanning, setIsMapPanning] = useState(false);
   const [mapPanOffset, setMapPanOffset] = useState({ x: 0, y: 0 });
+  // True while a zoom change is animating: the pan (surface) then shares the canvas's
+  // transform transition so that the anchored center point does not drift mid-transition.
+  const [zoomAnimating, setZoomAnimating] = useState(false);
+  const zoomAnimTimerRef = useRef<number | null>(null);
+
+  const stopZoomAnimation = () => {
+    if (zoomAnimTimerRef.current !== null) {
+      window.clearTimeout(zoomAnimTimerRef.current);
+      zoomAnimTimerRef.current = null;
+    }
+    setZoomAnimating(false);
+  };
+
+  const startZoomAnimation = () => {
+    stopZoomAnimation();
+    setZoomAnimating(true);
+    // Slightly longer than the 120ms transform transition the class enables.
+    zoomAnimTimerRef.current = window.setTimeout(() => {
+      zoomAnimTimerRef.current = null;
+      setZoomAnimating(false);
+    }, 130);
+  };
 
   const [searchTerm, setSearchTerm] = useState("");
   const [activeFilterLabel, setActiveFilterLabel] = useState<string>("");
@@ -1543,6 +1581,15 @@ export const App: React.FC = () => {
   const [newTaskPriority, setNewTaskPriority] = useState<Priority>(DEFAULT_PRIORITY);
   const [newTaskDueDate, setNewTaskDueDate] = useState("");
   const [newTaskError, setNewTaskError] = useState("");
+  // Quick "Add Task" row (bottom of the Table panel): title + status + priority only.
+  const [quickTaskTitle, setQuickTaskTitle] = useState("");
+  const [quickTaskStatus, setQuickTaskStatus] = useState("");
+  const [quickTaskPriority, setQuickTaskPriority] = useState<Priority>(DEFAULT_PRIORITY);
+  const [quickTaskDueDate, setQuickTaskDueDate] = useState("");
+  // Table panel: the sortable column header currently active and its direction.
+  // Default sort is by Task (title), ascending.
+  const [tableSortKey, setTableSortKey] = useState<TableSortKey>("task");
+  const [tableSortDir, setTableSortDir] = useState<"asc" | "desc">("asc");
 
   // Calendar panel: the month displayed in the picker (1 = January)
   // and the selected day cell (local midnight timestamp). Both default to today.
@@ -1690,7 +1737,7 @@ export const App: React.FC = () => {
         // A (re)initialized webview applies the host's active-language bundle
         // before its first render, so that it never shows a stale seed language.
         if (message.bundle) {
-          setWebviewLanguage(message.bundle);
+          setWebviewLanguage(message.bundle, message.lang);
           setLangVersion((version) => version + 1);
         }
       }
@@ -1739,7 +1786,7 @@ export const App: React.FC = () => {
       }
 
       if (message.command === "setLanguage") {
-        setWebviewLanguage(message.bundle);
+        setWebviewLanguage(message.bundle, message.lang);
         setLangVersion((version) => version + 1);
       }
     };
@@ -1754,6 +1801,7 @@ export const App: React.FC = () => {
     const handlePointerMove = (event: PointerEvent) => {
       const pan = mapPanRef.current;
       if (pan) {
+        pan.moved = true;
         setMapPanOffset({
           x: pan.startOffsetX + event.clientX - pan.startX,
           y: pan.startOffsetY + event.clientY - pan.startY,
@@ -1778,8 +1826,13 @@ export const App: React.FC = () => {
     };
 
     const handlePointerUp = () => {
+      const pan = mapPanRef.current;
       mapPanRef.current = null;
       setIsMapPanning(false);
+      // A click on the empty map background (a pan that never moved) deselects the node.
+      if (pan && !pan.moved) {
+        setSelectedMapTaskId(null);
+      }
 
       const drag = mapDragRef.current;
       if (drag?.moved) {
@@ -2216,6 +2269,7 @@ export const App: React.FC = () => {
     let targetColId = addingTaskColId;
     if ( addingTaskColId === CALENDAR_CREATE_SENTINEL
       || addingTaskColId === EISENHOWER_CREATE_SENTINEL
+      || addingTaskColId === MAP_CREATE_SENTINEL
     ) {
       targetColId = firstColumnInState("backlog")?.id || "";
     }
@@ -2231,6 +2285,25 @@ export const App: React.FC = () => {
     });
     // Do NOT close the Task Creation here: wait for the createTaskResult message
     // so that a duplicate title keeps the form (and the user's draft) open.
+  };
+
+  // Quick "Add Task" row at the bottom of the Table panel.
+  // The status defaults to the first column (leftmost on the board) when not specified.
+  const submitQuickTask = () => {
+    const title = quickTaskTitle.trim();
+    if (!title) {return;}
+    vscode.postMessage({
+      command: "createTask",
+      title,
+      description: "",
+      targetColId: quickTaskStatus || sortedColumns[0]?.id || "",
+      labelIds: [],
+      priority: quickTaskPriority,
+      dueDate: fromDateInputValue(quickTaskDueDate),
+    });
+    // Rarely would the user want to add the same title twice in a row:
+    // clear the input after each add.
+    setQuickTaskTitle("");
   };
 
   // Shared Create Task form, used at :
@@ -2497,47 +2570,74 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleMapTaskClick = (taskId: string) => {
+  // A plain click selects a node; a Ctrl/Cmd+click connects the already-selected node
+  // to a second one with the selected operation (mapRelationMode), keeping the current
+  // selection so that the user can add several connections in a row to the same node.
+  const handleMapTaskClick = (taskId: string, connect: boolean) => {
     if (suppressMapClickRef.current === taskId) {
       suppressMapClickRef.current = null;
       return;
     }
 
+    if (connect && selectedMapTaskId && selectedMapTaskId !== taskId) {
+      createTaskRelation(selectedMapTaskId, taskId, mapRelationMode);
+      return;
+    }
+
     setSelectedMapTaskId(taskId);
-    if (!isMapLinkMode) {return;}
+  };
 
-    if (!mapLinkSourceId) {
-      setMapLinkSourceId(taskId);
-      return;
-    }
-
-    if (mapLinkSourceId === taskId) {
-      setMapLinkSourceId(null);
-      return;
-    }
-
-    createTaskRelation(
-      mapLinkSourceId,
-      taskId,
-      relationTypeByTask[mapLinkSourceId] || "related",
-    );
-    setMapLinkSourceId(null);
-    setIsMapLinkMode(false);
+  // On the Map Panel, the Spacebar cycles the pending connection operation.
+  // Alphabetical by relation type (blocked-by, duplicates, related),
+  // matching the `!`, `=`, `&` mode buttons.
+  const cycleMapRelationMode = () => {
+    const order: LynvoTaskRelationType[] = ["blocked-by", "duplicates", "related"];
+    setMapRelationMode((prev) => order[(order.indexOf(prev) + 1) % order.length]);
   };
 
   const updateMapZoom = (nextZoom: number) => {
-    setMapZoom(clampMapZoom(nextZoom));
+    const clamped = clampMapZoom(nextZoom);
+    if (clamped === mapZoom) {return;}
+    // Zoom around the viewport center: keep the content point under the center
+    // fixed while the zoom level changes (recomputing the pan offset to match).
+    const viewport = mapViewportRef.current;
+    if (viewport) {
+      const rect = viewport.getBoundingClientRect();
+      const contentX = (rect.width / 2 - mapPanOffset.x) / mapZoom;
+      const contentY = (rect.height / 2 - mapPanOffset.y) / mapZoom;
+      setMapPanOffset({
+        x: rect.width / 2 - contentX * clamped,
+        y: rect.height / 2 - contentY * clamped,
+      });
+    }
+    // Animate the scale and the pan together (same curve, same duration),
+    // so that the zoom glides anchored on the center instead of shaking.
+    startZoomAnimation();
+    setMapZoom(clamped);
   };
 
   const handleMapWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     if (!event.ctrlKey && !event.metaKey) {return;}
 
     event.preventDefault();
-    const direction = event.deltaY > 0 ? -1 : 1;
-    updateMapZoom(mapZoom + direction * mapZoomStep);
+    // Smooth, proportional zoom: derive a multiplicative factor from the wheel delta
+    // instead of a fixed step, so trackpad pinch gestures glide instead of jumping.
+    // (deltaMode is normalized to pixels: a mouse wheel reports lines, a trackpad reports pixels.)
+    const deltaScale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 100 : 1;
+    const factor = Math.exp(-event.deltaY * deltaScale * 0.004);
+    updateMapZoom(mapZoom * factor);
   };
 
-  const handleMapKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+  // Map keyboard shortcuts (Esc, Space, +, -, 0).
+  // Attached at the window level (see keydown effect below) so that they work
+  // no matter which element holds the focus while the Map panel is open.
+  const handleMapKeyDown = (event: KeyboardEvent) => {
+    // Esc deselects the currently selected node.
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setSelectedMapTaskId(null);
+      return;
+    }
     if (event.key === "+" || event.key === "=") {
       event.preventDefault();
       updateMapZoom(mapZoom + mapZoomStep);
@@ -2550,7 +2650,56 @@ export const App: React.FC = () => {
       event.preventDefault();
       updateMapZoom(1);
     }
+    // Spacebar switches the pending connection operation (Add Duplicate / Add Related / Add BlockedBy).
+    if (event.key === " ") {
+      event.preventDefault();
+      cycleMapRelationMode();
+    }
   };
+
+  // The Map shortcuts (Esc / Space / +, -, 0) apply while the Map panel is open,
+  // regardless of which element holds focus - except inside text-entry fields,
+  // where Space, +, - and 0 must be typed normally.
+  // A ref keeps the window listener bound to the freshest handler closure
+  // (zoom levels change on every interaction) without re-subscribing.
+  const mapKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  mapKeyDownRef.current = handleMapKeyDown;
+
+  useEffect(() => {
+    if (activeView !== "map") {return undefined;}
+
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
+          return;
+        }
+      }
+      mapKeyDownRef.current(event);
+    };
+
+    window.addEventListener("keydown", handleWindowKeyDown);
+    return () => window.removeEventListener("keydown", handleWindowKeyDown);
+  }, [activeView]);
+
+  // If a filter (or a deletion) removes the selected task from the Map's visible set,
+  // we drop the selection: so that the user can only works with what is currently visible;
+  // because, for example, connecting from an invisible node is bug-like confusing.
+  useEffect(() => {
+    if (activeView !== "map" || !selectedMapTaskId) {return;}
+    const selected = boardData?.tasks[selectedMapTaskId];
+    if (!selected) {
+      setSelectedMapTaskId(null);
+      return;
+    }
+    const isVisible =
+      filteredTasks.some((task) => task.id === selected.id) &&
+      (statusFilter === "" || selected.status === statusFilter);
+    if (!isVisible) {
+      setSelectedMapTaskId(null);
+    }
+  }, [activeView, selectedMapTaskId, filteredTasks, statusFilter, boardData]);
 
   const handleMapBackgroundPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target;
@@ -2562,12 +2711,17 @@ export const App: React.FC = () => {
       return;
     }
 
+    // A pan must track the pointer one-to-one (1:1) :
+    // so we drop the zoom animation in order for the panning to be instant.
+    stopZoomAnimation();
+
     mapPanRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
       startOffsetX: mapPanOffset.x,
       startOffsetY: mapPanOffset.y,
+      moved: false,
     };
     setIsMapPanning(true);
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -5281,114 +5435,146 @@ export const App: React.FC = () => {
     );
   };
 
-  const renderTaskMapView = () => {
+  const renderMapView = () => {
     if (!boardData) {return null;}
 
-    const mapTasks = [...filteredTasks].sort(
-      (a, b) =>
-        sortedColumns.findIndex((column) => column.id === a.status) -
-          sortedColumns.findIndex((column) => column.id === b.status) ||
-        (a.position ?? a.createdAt) - (b.position ?? b.createdAt),
-    );
+    // Apply the shared status filter too, so that the Map's Statuses dropdown
+    // behaves like the other panels.
+    const mapTasks = filteredTasks
+      .filter((task) => statusFilter === "" || task.status === statusFilter)
+      .sort(
+        (a, b) =>
+          sortedColumns.findIndex((column) => column.id === a.status) -
+            sortedColumns.findIndex((column) => column.id === b.status) ||
+          (a.position ?? a.createdAt) - (b.position ?? b.createdAt),
+      );
 
-    const mapWidth = Math.max(1180, sortedColumns.length * 260 + 320);
-    const mapHeight = Math.max(720, Math.ceil(mapTasks.length / 3) * 190 + 260);
+    // Tidy layout (one swim lane per column) sizes the canvas and provides
+    // the default position of every node the user has not dragged yet.
+    const tidy = tidyMapLayout(mapTasks, sortedColumns);
+    const mapWidth = tidy.width;
+    const mapHeight = tidy.height;
     const nodePositions = new Map<string, MapNodePosition>();
 
-    mapTasks.forEach((task, taskIndex) => {
-      nodePositions.set(
-        task.id,
-        mapNodePositions[task.id] ||
-          getDefaultMapPosition(task, taskIndex, sortedColumns, mapWidth, mapHeight),
-      );
+    mapTasks.forEach((task) => {
+      nodePositions.set(task.id, mapNodePositions[task.id] || tidy.positions[task.id]);
     });
 
-    // Full relation set per task (own stored + derived `blocks`)
-    // so the map shows every edge (schema 3.0.0 canonical model).
-    const relationLines = mapTasks.flatMap((task) =>
-      fullRelationsForTask(boardData, task.id).map((relation) => ({
-        relation,
-        source: task,
-        target: boardData.tasks[relation.targetTaskId],
-      })),
-    ).filter(({ target }) => Boolean(target));
+    // "Tidy up" (broom button in the legend bar):
+    // re-lay every node out with the tidy, overlap-free layout.
+    const tidyMap = () => setMapNodePositions(tidy.positions);
+
+    // Full relation set per task (own stored + derived `blocks` / reverse `related`-`duplicates`)
+    // so that the map shows every edge (schema 3.0.0 canonical model).
+    // Each stored edge is drawn exactly once: an edge appears in BOTH endpoints' full sets
+    // (e.g. a `blocked-by`/`blocks` pair, or a reverse `related`), so dedupe by canonical
+    // edge key and use it as the React key - this keeps lines clean when a relation is
+    // broken or an endpoint is filtered out (no lingering or duplicated line artefacts).
+    const seenEdgeKeys = new Set<string>();
+    const relationLines: { edgeKey: string; relation: ReturnType<typeof fullRelationsForTask>[number]; source: LynvoTask; target: LynvoTask }[] = [];
+    for (const task of mapTasks) {
+      for (const relation of fullRelationsForTask(boardData, task.id)) {
+        const target = boardData.tasks[relation.targetTaskId];
+        if (!target) {continue;}
+        const edgeKey = relationEdgeKey(task.id, relation.type, relation.targetTaskId);
+        if (seenEdgeKeys.has(edgeKey)) {continue;}
+        seenEdgeKeys.add(edgeKey);
+        relationLines.push({ edgeKey, relation, source: task, target });
+      }
+    }
 
     const selectedTask = selectedMapTaskId ? boardData.tasks[selectedMapTaskId] : null;
-    const selectedColumn = selectedTask ? boardData.columns[selectedTask.status] : null;
     const selectedRelations = selectedTask ? fullRelationsForTask(boardData, selectedTask.id) : [];
+    // The Add Task form temporarily replaces the column (like the Calendar / Eisenhower panels).
+    const creatingInMap = addingTaskColId === MAP_CREATE_SENTINEL;
+    // The three connection operations the user can pre-select on the Map column header.
+    // A plain click selects a node; a Ctrl/Cmd+click connects the already-selected node to it.
+    // Alphabetical by relation type (blocked-by, duplicates, related),
+    // each shown with its in-code relation symbol (!, =, &).
+    const relationModes: { value: LynvoTaskRelationType; label: string; symbol: string }[] = [
+      { value: "blocked-by", label: t("Add BlockedBy"), symbol: "!" },
+      { value: "duplicates", label: t("Add Duplicate"), symbol: "=" },
+      { value: "related", label: t("Add Related"), symbol: "&" },
+    ];
 
-	    return (
-      <div className="lynvo-table-shell">
-        <div className="lynvo-map-toolbar">
-          <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
-            {isMapLinkMode && mapLinkSourceId
-              ? t("Choose a target for {0}.", `"${boardData.tasks[mapLinkSourceId]?.title}"` || "task")
-              : t("Drag tasks freely. Select a task to inspect it.")}
-          </div>
-          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-            <select
-              value={mapLinkSourceId ? relationTypeByTask[mapLinkSourceId] || "related" : "related"}
-              onChange={(e) => {
-                if (!mapLinkSourceId) {return;}
-                setRelationTypeByTask({
-                  ...relationTypeByTask,
-                  [mapLinkSourceId]: e.target.value as LynvoTaskRelationType,
-                });
-              }}
-              disabled={!isMapLinkMode || !mapLinkSourceId}
-              style={{ padding: "5px 8px" }}
-              title={t("Relation type")}
-            >
-              {Object.entries(relationLabels).map(([value, label]) => (
-                <option key={value} value={value}>{label}</option>
+    return (
+      <div style={{ height: "100%", minHeight: 0, display: "flex", gap: "16px", alignItems: "stretch", overflowX: "auto" }}>
+        <div style={{ flex: "7 1 0px", minWidth: "420px", display: "flex", flexDirection: "column", gap: "10px" }}>
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+          <div style={{ position: "relative" }}>
+            <input
+              className="lynvo-search"
+                placeholder={t("Search tasks...")}
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                style={{ paddingRight: searchTerm.length > 0 ? "26px" : undefined }}
+                aria-label={t("Search tasks")}
+              />
+              {searchTerm.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm("")}
+                  title={t("Clear search")}
+                  aria-label={t("Clear search")}
+                  style={{
+                    position: "absolute",
+                    right: "4px",
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    border: "none",
+                    background: "transparent",
+                    padding: "2px 4px",
+                    margin: 0,
+                    cursor: "pointer",
+                    color: "var(--vscode-descriptionForeground)",
+                    fontSize: "14px",
+                    lineHeight: 1,
+                    display: "inline-flex",
+                    alignItems: "center",
+                  }}
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
+            </div>
+            <select value={activeFilterLabel} onChange={(e) => setActiveFilterLabel(e.target.value)} style={{ padding: "6px" }}>
+              <option value="">{t("All labels")}</option>
+              {boardData?.labels &&
+                Object.values(boardData.labels).map((label) => (
+                  <option key={label.id} value={label.id}>
+                    {label.name}
+                  </option>
+                ))}
+              <option value={MY_SKILLS_FILTER}>{t("My Skills")}</option>
+              <option value={NO_LABELS_FILTER}>{t("None")}</option>
+            </select>
+            <select value={activePriorityFilter} onChange={(e) => setActivePriorityFilter(e.target.value)} style={{ padding: "6px" }}>
+              <option value="">{t("All priorities")}</option>
+              {PRIORITY_NAMES_ORDERED.map((p) => (
+                <option key={p} value={p}>{t(p)}</option>
               ))}
             </select>
-            <button
-              onClick={() => {
-                const sourceId = selectedMapTaskId || mapLinkSourceId;
-                setIsMapLinkMode(true);
-                setMapLinkSourceId(sourceId);
-              }}
-              disabled={!selectedMapTaskId && !mapLinkSourceId}
-            >
-              {t("Create link")}
-            </button>
-            <button
-              onClick={() => {
-                setIsMapLinkMode(false);
-                setMapLinkSourceId(null);
-              }}
-              disabled={!isMapLinkMode}
-            >
-              {t("Cancel")}
-            </button>
-            <div className="lynvo-map-controls" aria-label={t("Map zoom controls")}>
-              <button onClick={() => updateMapZoom(mapZoom - mapZoomStep)} title={t("Zoom out")}>
-                -
-              </button>
-              <span className="lynvo-map-zoom-value">{Math.round(mapZoom * 100)}%</span>
-              <button onClick={() => updateMapZoom(mapZoom + mapZoomStep)} title={t("Zoom in")}>
-                +
-              </button>
-              <button onClick={() => updateMapZoom(1)} title={t("Reset zoom")}>
-                1:1
-              </button>
-            </div>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px" }}>
+              <option value="">{t("All statuses")}</option>
+              {sortedColumns.map((col) => (
+                <option key={col.id} value={col.id}>{col.title}</option>
+              ))}
+            </select>
+            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
           </div>
-        </div>
-        <div className="lynvo-map-layout">
           <div
             ref={mapViewportRef}
             className={`lynvo-task-map${isMapPanning ? " panning" : ""}`}
             tabIndex={0}
             onWheel={handleMapWheel}
-            onKeyDown={handleMapKeyDown}
             onPointerDown={handleMapBackgroundPointerDown}
-            title={t("Drag the background to move. Use Ctrl/Cmd + wheel or +, -, 0 to zoom")}
+            title={t("Drag the background to move.") +
+                  `\n${t("Use {0}+Wheel to zoom, or the +, -, 0 keys.", getModifierKeyLabel())}`}
+            style={{ flex: "1 1 0px", minWidth: "420px", minHeight: "0" }}
           >
             {mapTasks.length > 0 ? (
               <div
-                className="lynvo-task-map-zoom-surface"
+                className={`lynvo-task-map-zoom-surface${zoomAnimating ? " zoom-anim" : ""}`}
                 style={{
                   width: `${mapWidth}px`,
                   height: `${mapHeight}px`,
@@ -5405,15 +5591,15 @@ export const App: React.FC = () => {
                   }}
                 >
                   <svg viewBox={`0 0 ${mapWidth} ${mapHeight}`} preserveAspectRatio="none" aria-hidden="true">
-                    {relationLines.map(({ relation, source, target }) => {
+                    {relationLines.map(({ edgeKey, relation, source, target }) => {
                       const from = nodePositions.get(source.id);
-                      const to = target ? nodePositions.get(target.id) : undefined;
+                      const to = nodePositions.get(target.id);
                       if (!from || !to) {return null;}
 
                       const isBlocking = relation.type === "blocks" || relation.type === "blocked-by";
                       return (
                         <line
-                          key={relation.relationId}
+                          key={edgeKey}
                           x1={from.x}
                           y1={from.y}
                           x2={to.x}
@@ -5433,15 +5619,19 @@ export const App: React.FC = () => {
                     const priority = task.priority;
                     const dueState = getDueState(task);
                     const isSelected = selectedMapTaskId === task.id;
-                    const isLinkSource = isMapLinkMode && mapLinkSourceId === task.id;
                     // Urgent = thickest outline, Optional = thinnest.
                     const borderWidth = 5 - PRIORITY_NAMES_ORDERED.findIndex((name) => name === priority);
-                    const relationCount = getRelationCount(task);
+                    // A node already linked to the selected task (any relation, either direction)
+                    // cannot receive a new connection: not-allowed cursor + hint on hover.
+                    const isLinkedToSelection =
+                      selectedMapTaskId !== null &&
+                      selectedMapTaskId !== task.id &&
+                      hasRelationBetween(boardData, selectedMapTaskId, task.id);
 
                     return (
                       <button
                         key={task.id}
-                        className={`lynvo-map-node ${dueState} ${isSelected ? "selected" : ""} ${isLinkSource ? "link-source" : ""}`}
+                        className={`lynvo-map-node ${dueState} ${isSelected ? "selected" : ""}`}
                         onPointerDown={(event) => {
                           const target = event.currentTarget;
                           const canvas = mapCanvasRef.current;
@@ -5457,27 +5647,19 @@ export const App: React.FC = () => {
                           };
                           target.setPointerCapture(event.pointerId);
                         }}
-                        onClick={() => handleMapTaskClick(task.id)}
-                        onDoubleClick={() => {
-                          setActiveView("board");
-                          startEditingTask(task);
-                        }}
-                        title={`${task.title} · ${column?.title || t("No column")} · ${t(priority)}`}
+                        onClick={(e) => handleMapTaskClick(task.id, e.ctrlKey || e.metaKey)}
+                        title={`${task.title} · ${t(priority)}${isLinkedToSelection ? `\n${t("Already linked to the selected task.")}` : ""}`}
                         style={{
                           left: `${position.x}px`,
                           top: `${position.y}px`,
-                          background: column?.color || "var(--vscode-button-background)",
                           border: `${borderWidth}px solid ${priorityColors[priority]}`,
-                          color: getReadableTextColor(column?.color || "#007acc"),
+                          cursor: isLinkedToSelection ? "not-allowed" : undefined,
                         }}
                       >
-                        <span>
-                          {task.title}
-                          <small>
-                            {column?.title || t("No column")}
-                            {task.dueDate ? ` · ${formatDateString(task.dueDate, dateFormat)}` : ""}
-                            {relationCount ? ` · ${t("{0} links", relationCount)}` : ""}
-                          </small>
+                        <span className="lynvo-map-node-dot" style={{ background: column?.color || "var(--vscode-button-background)" }} aria-hidden="true" />
+                        <span className="lynvo-map-node-body">
+                          <span className="lynvo-map-node-title">{task.title}</span>
+                          <span className="lynvo-map-node-status">{column?.title || t("No column")}</span>
                         </span>
                       </button>
                     );
@@ -5488,62 +5670,105 @@ export const App: React.FC = () => {
               <div className="lynvo-map-empty">{t("No tasks match the current filters.")}</div>
             )}
           </div>
-          <aside className="lynvo-map-panel">
-            {selectedTask ? (
-              <>
-                <h3>{selectedTask.title}</h3>
-                <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px", marginBottom: "10px" }}>
-                  {selectedColumn?.title || t("No column")} · {t(selectedTask.priority)}
-                  {selectedTask.dueDate ? ` · ${formatDateString(selectedTask.dueDate, dateFormat)}` : ""}
-                </div>
-                <button
-                  onClick={() => {
-                    setIsMapLinkMode(true);
-                    setMapLinkSourceId(selectedTask.id);
-                  }}
-                  style={{ width: "100%", marginBottom: "10px" }}
-                >
-                  {t("Create link from this task")}
-                </button>
-                <button
-                  onClick={() => {
-                    setActiveView("board");
-                    startEditingTask(selectedTask);
-                  }}
-                  style={{ width: "100%", marginBottom: "12px" }}
-                >
-                  {t("Open task")}
-                </button>
-                <div style={{ fontSize: "11px", fontWeight: 700, marginBottom: "4px" }}>{t("Relations")}</div>
-                {selectedRelations.length > 0 ? selectedRelations.map((relation) => {
-                  const target = boardData.tasks[relation.targetTaskId];
-                  return (
-                    <div className="lynvo-relation-row" key={relation.relationId}>
-                      <div className="lynvo-relation-meta">
-                        <strong>{target?.title || t("Missing task")}</strong>
-                        <span style={{ color: "var(--vscode-descriptionForeground)" }}>{relationLabels[relation.type]}</span>
-                      </div>
-                      <button
-                        className="lynvo-danger-button"
-                        onClick={() => deleteTaskRelation(relation.ownerId, relation.relationId)}
-                      >
-                        {t("Delete")}
-                      </button>
-                    </div>
-                  );
-                }) : (
-                  <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
-                    {t("No relations yet.")}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
-                {t("Select a task to inspect relations, open it, or start linking.")}
-              </div>
-            )}
-          </aside>
+          <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+            <div className="lynvo-map-controls" aria-label={t("Map zoom controls")}>
+              <button onClick={() => updateMapZoom(mapZoom - mapZoomStep)} title={t("Zoom out")}>
+                -
+              </button>
+              <span className="lynvo-map-zoom-value">{Math.round(mapZoom * 100)}%</span>
+              <button onClick={() => updateMapZoom(mapZoom + mapZoomStep)} title={t("Zoom in")}>
+                +
+              </button>
+              <button onClick={() => updateMapZoom(1)} title={t("Reset zoom")}>
+                1:1
+              </button>
+              <button onClick={tidyMap} title={t("Tidy up")} aria-label={t("Tidy up")}>
+                <BroomIcon />
+              </button>
+            </div>
+            <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
+              {t("Click a task to select it. {0}+click another to connect it.", getModifierKeyLabel())}
+            </div>
+          </div>
         </div>
+          <div
+            style={{
+              flex: "3 1 0px",
+              minWidth: "280px",
+              display: "flex",
+              flexDirection: "column",
+              alignSelf: "stretch",
+              border: "1px solid var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))",
+              borderRadius: "8px",
+              minHeight: 0,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "10px", borderBottom: "1px solid var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: "5px", alignItems: "center", flexWrap: "wrap" }}>
+                {relationModes.map((mode) => {
+                  const active = mapRelationMode === mode.value;
+                  return (
+                    <button
+                      key={mode.value}
+                      type="button"
+                      onClick={() => setMapRelationMode(mode.value)}
+                      title={mode.label}
+                      aria-label={mode.label}
+                      style={{
+                        ...iconButtonStyle,
+                        fontWeight: 700,
+                        fontSize: "14px",
+                        background: active ? "var(--vscode-button-background)" : "transparent",
+                        color: active ? "var(--vscode-button-foreground)" : "var(--vscode-descriptionForeground)",
+                      }}
+                    >
+                      {mode.symbol}
+                    </button>
+                  );
+                })}
+              </div>
+              <span style={{ flex: 1 }} />
+              <div style={{ display: "flex", gap: "5px", alignItems: "center", flexShrink: 0 }}>
+                <button type="button" className="icon-btn" onClick={() => openAddTaskForm(MAP_CREATE_SENTINEL)} title={t("Add task")} aria-label={t("Add task")} style={iconButtonStyle}><PlusIcon /></button>
+                <button type="button" className="icon-btn" onClick={cycleTaskView} title={t("Switch task view (currently {0})", taskView === "collapsed" ? t("Collapsed view") : taskView === "full" ? t("Full view") : t("Normal view"))} aria-label={t("Switch task view")} style={iconButtonStyle}><EyeIcon /></button>
+              </div>
+            </div>
+            <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "10px" }}>
+              {creatingInMap ? (
+                renderAddTaskForm()
+              ) : selectedTask ? (
+                <>
+                  {renderTaskCard(selectedTask)}
+                  <div style={{ fontSize: "11px", fontWeight: 700, margin: "10px 0 4px" }}>{t("Relations")}</div>
+                  {selectedRelations.length > 0 ? selectedRelations.map((relation) => {
+                    const target = boardData.tasks[relation.targetTaskId];
+                    return (
+                      <div className="lynvo-relation-row" key={relation.relationId}>
+                        <div className="lynvo-relation-meta">
+                          <strong>{target?.title || t("Missing task")}</strong>
+                          <span style={{ color: "var(--vscode-descriptionForeground)" }}>{relationLabels[relation.type]}</span>
+                        </div>
+                        <button type="button" className="icon-btn" title={t("Break connection")}
+                                onClick={() => deleteTaskRelation(relation.ownerId, relation.relationId)}
+                                aria-label={t("Break connection")} style={iconButtonStyle}>
+                          <BreakLinkIcon />
+                        </button>
+                      </div>
+                    );
+                  }) : (
+                    <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
+                      {t("No relations yet.")}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
+                  {t("Select a task to see its details here.")
+                  + `\n${t("Use the spacebar to quickly switch the relation type to add.")}`}
+                </div>
+              )}
+            </div>
+          </div>
       </div>
     );
   };
@@ -5551,45 +5776,115 @@ export const App: React.FC = () => {
   const renderTableView = () => {
     if (!boardData) {return null;}
 
-    const sortedTableTasks = [...filteredTasks].sort(
-      (a, b) => b.updatedAt - a.updatedAt,
-    );
+    // Sortable columns: alphabetical for names, rank order for priority,
+    // numeric for checklist/relation counts, timestamps for due/updated.
+    // Tasks with no due date always sort to the end, regardless of direction.
+    const sortDirection = tableSortDir === "asc" ? 1 : -1;
+    const compareTableTasks = (a: LynvoTask, b: LynvoTask): number => {
+      if (tableSortKey === "due") {
+        const aHas = a.dueDate !== undefined;
+        const bHas = b.dueDate !== undefined;
+        if (aHas && bHas) {return sortDirection * (a.dueDate! - b.dueDate!);}
+        if (aHas !== bHas) {return aHas ? -1 : 1;}
+        return 0;
+      }
+      let result = 0;
+      switch (tableSortKey) {
+        case "status":
+          result = (boardData.columns[a.status]?.title || "").localeCompare(boardData.columns[b.status]?.title || "");
+          break;
+        case "priority":
+          result = PRIORITY_NAMES_ORDERED.indexOf(a.priority) - PRIORITY_NAMES_ORDERED.indexOf(b.priority);
+          break;
+        case "checklist":
+          result = getChecklistProgress(a).total - getChecklistProgress(b).total;
+          break;
+        case "relations":
+          result = getRelationCount(a) - getRelationCount(b);
+          break;
+        case "updated":
+          result = a.updatedAt - b.updatedAt;
+          break;
+        case "task":
+        default:
+          result = a.title.localeCompare(b.title);
+          break;
+      }
+      return result * sortDirection;
+    };
+
+    // Clicking a header sorts by that column; a repeat click toggles the direction.
+    const handleTableSort = (key: TableSortKey) => {
+      if (tableSortKey === key) {
+        setTableSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+      } else {
+        setTableSortKey(key);
+        setTableSortDir("asc");
+      }
+    };
+
+    const sortedTableTasks = [...filteredTasks]
+      .filter((task) => statusFilter === "" || task.status === statusFilter)
+      .sort(compareTableTasks);
+
+    // Shared cell style for the "Add Task" row: the inputs line up with the table columns.
+    // The row is pinned to the bottom of the scroll container; sticky is applied per cell
+    // (reliable across browsers, unlike on <tr>), and the opaque background keeps data rows
+    // from bleeding through while the row is stuck.
+    const addRowCellStyle: React.CSSProperties = {
+      position: "sticky",
+      bottom: 0,
+      zIndex: 1,
+      padding: "8px 10px",
+      backgroundColor: "var(--vscode-editor-background)",
+      borderTop: "1px solid var(--vscode-widget-border)",
+    };
 
     return (
-      <div className="lynvo-table-shell">
-        <div className="lynvo-view-switcher" aria-label={t("Table view mode")}>
-          <button
-            className={tableMode === "rows" ? "active" : ""}
-            onClick={() => setTableMode("rows")}
-          >
-            {t("Rows")}
-          </button>
-          <button
-            className={tableMode === "map" ? "active" : ""}
-            onClick={() => setTableMode("map")}
-          >
-            {t("Map")}
-          </button>
-        </div>
-        {tableMode === "map" ? renderTaskMapView() : (
-          <div style={{ flex: 1, overflow: "auto", border: "1px solid var(--vscode-widget-border)", borderRadius: "8px" }}>
+      <div style={{ height: "100%", minHeight: 0, overflow: "auto", border: "1px solid var(--vscode-widget-border)", borderRadius: "8px" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "980px" }}>
               <thead style={{ position: "sticky", top: 0, backgroundColor: "var(--vscode-editor-background)", zIndex: 2 }}>
                 <tr>
-                  {[t("Task"), t("Status"), t("Priority"), t("Due"), t("Checklist"), t("Relations"), t("Updated")].map((header) => (
-                    <th
-                      key={header}
-                      style={{
-                        textAlign: "left",
-                        padding: "10px",
-                        fontSize: "11px",
-                        color: "var(--vscode-descriptionForeground)",
-                        borderBottom: "1px solid var(--vscode-widget-border)",
-                      }}
-                    >
-                      {header}
-                    </th>
-                  ))}
+                  {([
+                    { key: "task", label: t("Task") },
+                    { key: "status", label: t("Status") },
+                    { key: "priority", label: t("Priority") },
+                    { key: "due", label: t("Due") },
+                    { key: "checklist", label: t("Checklist") },
+                    { key: "relations", label: t("Relations") },
+                    { key: "updated", label: t("Updated") },
+                  ] as { key: TableSortKey; label: string }[]).map((header) => {
+                    const active = tableSortKey === header.key;
+                    return (
+                      <th
+                        key={header.key}
+                        style={{
+                          textAlign: "left",
+                          padding: "10px",
+                          borderBottom: "1px solid var(--vscode-widget-border)",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleTableSort(header.key)}
+                          style={{
+                            padding: 0,
+                            border: "none",
+                            background: "transparent",
+                            cursor: "pointer",
+                            textAlign: "left",
+                            fontSize: "11px",
+                            fontWeight: active ? 700 : 600,
+                            color: active ? "var(--vscode-foreground)" : "var(--vscode-descriptionForeground)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {header.label}
+                          {active && <span aria-hidden="true" style={{ marginLeft: "4px" }}>{tableSortDir === "asc" ? "▲" : "▼"}</span>}
+                        </button>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
@@ -5603,6 +5898,7 @@ export const App: React.FC = () => {
                             setActiveView("board");
                             startEditingTask(task);
                           }}
+                          title={t("Opens this task in the Board panel.")}
                           style={{
                             padding: 0,
                             border: "none",
@@ -5665,10 +5961,43 @@ export const App: React.FC = () => {
                     </td>
                   </tr>
                 )}
+                {/* Creation row - pinned to the bottom of the table, always accessible. */}
+                <tr>
+                  <td style={addRowCellStyle}>
+                    <input
+                      placeholder={t("Task title...")}
+                      value={quickTaskTitle}
+                      onChange={(e) => setQuickTaskTitle(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") {submitQuickTask();} }}
+                      style={{ width: "100%", padding: "5px" }}
+                      aria-label={t("Task title...")}
+                    />
+                  </td>
+                  <td style={addRowCellStyle}>
+                    <select value={quickTaskStatus || sortedColumns[0]?.id || ""} onChange={(e) => setQuickTaskStatus(e.target.value)} style={{ padding: "5px", width: "150px" }} aria-label={t("Status")}>
+                      {sortedColumns.map((col) => (
+                        <option key={col.id} value={col.id}>{col.title}</option>
+                      ))}
+                    </select>
+                  </td>
+                  <td style={addRowCellStyle}>
+                    <select value={quickTaskPriority} onChange={(e) => setQuickTaskPriority(e.target.value as Priority)} style={{ padding: "5px" }} aria-label={t("Priority")}>
+                      {PRIORITY_NAMES_ORDERED.map((p) => (
+                        <option key={p} value={p}>{t(p)}</option>
+                      ))}
+                    </select>
+                  </td>
+                  <td style={addRowCellStyle}>
+                    <input type="date" value={quickTaskDueDate} onChange={(e) => setQuickTaskDueDate(e.target.value)} style={{ padding: "5px" }} aria-label={t("Due")} />
+                  </td>
+                  <td style={addRowCellStyle}></td>
+                  <td style={addRowCellStyle}></td>
+                  <td style={{ ...addRowCellStyle, textAlign: "right" }}>
+                    <button type="button" className="icon-btn" style={iconButtonStyle} onClick={submitQuickTask} disabled={!quickTaskTitle.trim()} title={t("Add task")} aria-label={t("Add task")}><PlusIcon /></button>
+                  </td>
+                </tr>
               </tbody>
             </table>
-          </div>
-        )}
       </div>
     );
   };
@@ -6012,6 +6341,14 @@ export const App: React.FC = () => {
                 <option key={p} value={p}>{t(p)}</option>
               ))}
             </select>
+            {currentView === "table" && (
+              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px" }}>
+                <option value="">{t("All statuses")}</option>
+                {sortedColumns.map((col) => (
+                  <option key={col.id} value={col.id}>{col.title}</option>
+                ))}
+              </select>
+            )}
             <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
           </div>
           {currentView === "board" && (
@@ -6161,6 +6498,7 @@ export const App: React.FC = () => {
       )}
 
       {boardData && currentView === "table" && renderTableView()}
+      {boardData && currentView === "map" && renderMapView()}
       {boardData && currentView === "calendar" && renderCalendarView()}
       {boardData && currentView === "eisenhower" && renderEisenhowerView()}
       {boardData && currentView === "activity" && renderActivityView()}

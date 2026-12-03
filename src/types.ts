@@ -61,6 +61,7 @@ export const normalizePriority = (value: string): Priority => {
 export const LYNVO_PANELS = [
   { id: "board", name: "Board" },
   { id: "table", name: "Table" },
+  { id: "map", name: "Map" },
   { id: "calendar", name: "Calendar" },
   { id: "eisenhower", name: "Eisenhower" },
   { id: "activity", name: "Activity" },

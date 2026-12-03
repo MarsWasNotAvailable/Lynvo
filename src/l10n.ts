@@ -109,6 +109,11 @@ export function getActiveLanguage(): string {
   return activeLanguage;
 }
 
+/** The effective language code (e.g. "de"), resolved from the override or VS Code. */
+export function getResolvedLanguage(): string {
+  return resolveLanguage();
+}
+
 /**
  * Load the l10n bundle (English base + locale override)
  * and hand it to \@vscode/l10n.

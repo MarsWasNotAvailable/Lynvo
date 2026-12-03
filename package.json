@@ -35,6 +35,7 @@
     "onView:lynvo.sidebarMenu",
     "onCommand:lynvo.openBoard",
     "onCommand:lynvo.openTable",
+    "onCommand:lynvo.openMap",
     "onCommand:lynvo.openCalendar",
     "onCommand:lynvo.openEisenhower",
     "onCommand:lynvo.openActivity",
@@ -78,6 +79,10 @@
       {
         "command": "lynvo.openTable",
         "title": "%command.openTable%"
+      },
+      {
+        "command": "lynvo.openMap",
+        "title": "%command.openMap%"
       },
       {
         "command": "lynvo.openCalendar",
@@ -225,6 +230,7 @@
             "enum": [
               "Board",
               "Table",
+              "Map",
               "Calendar",
               "Eisenhower",
               "Activity",

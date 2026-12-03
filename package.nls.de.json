@@ -5,6 +5,7 @@
   "command.openBoard": "Lynvo: Board öffnen",
   "command.openInsights": "Lynvo: Kennzahlen öffnen",
   "command.openTable": "Lynvo: Tabelle öffnen",
+  "command.openMap": "Lynvo: Map öffnen",
   "command.openCalendar": "Lynvo: Kalender öffnen",
   "command.openEisenhower": "Lynvo: Eisenhower öffnen",
   "command.openActivity": "Lynvo: Aktivität öffnen",
@@ -23,7 +24,7 @@
   "configuration.inCodeEditing.description": "Wenn aktiviert, aktualisiert das Bearbeiten von Titel, Beschreibung, Checkliste oder Relationen einer an den Code verknüpften Aufgabe auch den TODO-Kommentar in der verknüpften Quelldatei. Deaktivieren, um Board und Code unabhängig zu halten.",
   "configuration.columnsOfCompletions.description": "Spaltennamen (oder Teile davon, unterscheidet nicht zwischen Groß- und Kleinschreibung), die den Vorschlag zum Entfernen der verknüpften TODO-Kommentare zeigen. Aufgaben in diesen Spalten zählen nicht in die Label-Nutzung. Die Status-Tasten Backlog / Progress / Complete auf einer Task-Karte verschieben die Aufgabe in die erste (linke) Spalte, die diesen Status passt.",
   "configuration.columnsOfProgression.description": "Spaltennamen (oder Teile davon, unterscheidet nicht zwischen Groß- und Kleinschreibung), deren Aufgaben als Aktiv / In Progress für die Kennzahl \"In Progress\" in den Kennzahlen zählen. Die Status-Tasten Backlog / Progress / Complete auf einer Task-Karte verschieben die Aufgabe in die erste (linke) Spalte, die diesen Status passt.",
-  "configuration.visiblePanels.description": "Panels, die in der oberen Leiste des Lynvo-Boards verfügbar sind. Gültige Werte: Board, Table, Calendar, Eisenhower, Activity, Conflicts, Insights, Labels, Identities.",
+  "configuration.visiblePanels.description": "Panels, die in der oberen Leiste des Lynvo-Boards verfügbar sind. Gültige Werte: Board, Table, Map, Calendar, Eisenhower, Activity, Conflicts, Insights, Labels, Identities.",
   "configuration.activityLog.description": "Protokolliert jeden Aktivitätstyp im Aktivitätsverlauf. Ein Typ auf false gesetzt, stoppt seine Protokollierung. Fehlende Typen werden standardmäßig protokolliert.",
   "views.projectActions.name": "Projektaktionen"
 }

@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { DataManager } from "./DataManager";
 import { GitService } from "./GitService";
 import { AuthProvider, isRemoteSource } from "./AuthProvider";
-import { getWebviewBundle, t } from "../l10n";
+import { getResolvedLanguage, getWebviewBundle, t } from "../l10n";
 import {
   applyRelationPlan,
   canonicalizeRelation,
@@ -553,6 +553,7 @@ export class LynvoPanel {
       LynvoPanel.currentPanel._panel.webview.postMessage({
         command: "setLanguage",
         bundle: getWebviewBundle(),
+        lang: getResolvedLanguage(),
       });
       LynvoPanel.currentPanel._panel.webview.postMessage({
         command: "switchView",
@@ -690,6 +691,7 @@ export class LynvoPanel {
         inCodeEditingEnabled: isInCodeEditingEnabled(),
         dateFormat: LynvoPanel.getDateFormat(),
         taskView: LynvoPanel.getTaskView(),
+        lang: getResolvedLanguage(),
       });
     }
   }
@@ -800,6 +802,7 @@ export class LynvoPanel {
       LynvoPanel.currentPanel._panel.webview.postMessage({
         command: "setLanguage",
         bundle: getWebviewBundle(),
+        lang: getResolvedLanguage(),
       });
     }
   }
@@ -904,6 +907,7 @@ export class LynvoPanel {
               // (e.g. after VS Code re-navigated it to its seed HTML)
               // renders in the active language, not the stale seed.
               bundle: getWebviewBundle(),
+              lang: getResolvedLanguage(),
             });
             return;
           }

@@ -390,6 +390,7 @@ If a task's `status` references a deleted column, it is reassigned to the leftmo
 | `lynvo.promoteTodo` | Promote selected TODO/IDEA/FIXME comments into tasks (each gets a unique marker + `codeReference.todoId`); the comment body is captured as the task's editable description, any `[ ]`/`[x]` checklist items and `[!]`/`[&]`/`[|]`/`[=]` relation lines become the task's checklist and relations, and a `[@]` identity line sets the task's assignee |
 | `lynvo.openBoard` | Open the Kanban board webview |
 | `lynvo.openTable` | Open the table view webview |
+| `lynvo.openMap` | Open the task map view webview |
 | `lynvo.openCalendar` | Open the calendar view webview |
 | `lynvo.openEisenhower` | Open the Eisenhower matrix view webview |
 | `lynvo.openActivity` | Open the activity feed webview |
@@ -721,12 +722,13 @@ General rule: non-empty beats empty when the field policy does not decide. Do no
 
 ## Webview Views
 
-The extension provides 9 panels accessible via the toolbar tabs (which ones are shown is controlled by the `lynvo.visiblePanels` setting):
+The extension provides 10 panels accessible via the toolbar tabs (which ones are shown is controlled by the `lynvo.visiblePanels` setting):
 
 | Panel | Purpose |
 |---|---|
 | `board` | Kanban board with drag-and-drop, inline editing, checklists, relations |
-| `table` | Spreadsheet-like task overview with sortable columns |
+| `table` | Spreadsheet-like task overview, with a status filter and a pinned "Add Task" row |
+| `map` | Draggable node graph of tasks and relations, with a task-card column for the selected task |
 | `calendar` | Day-grid calendar of task due dates, with a task list for the selected day or day range |
 | `eisenhower` | 2x2 priority quadrant (Eisenhower matrix), with a task list for the selected priority |
 | `activity` | Chronological feed of all board changes |
@@ -750,9 +752,21 @@ The extension provides 9 panels accessible via the toolbar tabs (which ones are 
 - **Workflow state buttons** on every task card (all card views): three fixed buttons in the order Backlog / Progress / Complete. The task's current state is greyed out and underlined (the "cursor"); clicking another state moves the task to that state's first matching column — "first" means the leftmost matching column on the board, which is the move target (states are derived from the `lynvo.columnsOfCompletions` / `lynvo.columnsOfProgression` settings); a state with no matching column is disabled
 
 ### Table View Features
-- Two modes: `rows` (spreadsheet) and `map` (node graph)
-- Row mode: sortable columns for all task fields
-- Map mode: draggable circular nodes with zoom/pan, relation lines, side panel for details
+- Spreadsheet-style rows for all task fields; search, label, and priority come from the shared top-bar filters, and a **Statuses** (column) filter sits in that same top-bar row (right after Priorities, shown only on the Table panel)
+- **Sortable column headers**: clicking a header (Task, Status, Priority, Due, Checklist, Relations, Updated) sorts by that column; clicking it again toggles ascending/descending (an arrow marks the active column). Names sort alphabetically, priority by its rank order, checklist/relation counts numerically, and due/updated by date — tasks with no due date always sort to the end. Default sort is by Task (title)
+- The **Title** cell opens that task in the Board panel (hovering the title shows the hint)
+- A pinned **Add Task** row as the last (sticky) table row, so its inputs line up with the columns: title, status (no "first column" placeholder — it defaults to the first/leftmost column), priority, and a due-date input; the `+` button submits and only the title clears after each add
+
+### Map View Features
+- Split layout (~70/30): the node graph on the left, a task column on the right; the column stretches to the full height of the map (the filter row and the zoom/hint row both live on the map side, so the column is a full-height sibling)
+- **Filters** on the map side: search, label, priority, and status (shared state with the other panels) + Reset; the zoom controls (−/+/1:1), the **Tidy up** button (broom) and a short interaction hint sit **below** the map
+- Draggable **pill** nodes (a status-color dot + the task **Title** + the **Status**/column name; priority is shown by the border thickness/color) with zoom/pan — zoom focuses on the **center** of the map and is **proportional to the wheel delta** (Ctrl/Cmd + wheel or +, −, 0); zoom changes **animate** (scale and pan glide together on the same 120ms curve, so the anchored center stays fixed and the map does not shake), while a background pan always tracks the pointer 1:1; relation lines are colored by type and each stored edge is drawn **exactly once** (deduped by canonical edge key, so breaking an edge or filtering out an endpoint never leaves a lingering line)
+- **Tidy layout**: untouched nodes are placed by a tidy, overlap-free layout (one vertical swim lane per Board column, tasks stacked in board order, lanes spread evenly) — **Tidy up** re-applies that layout to every node
+- **Column header**: on the left, the three operation-mode buttons as icons in alphabetical order — **Add BlockedBy** `!`, **Add Duplicate** `=`, **Add Related** `&` (the active one is highlighted — this is the mode a Ctrl/Cmd+click uses; the word labels remain as tooltips); on the right, Add task (the Create Task form temporarily replaces the column; the new task lands in the first backlog column) and Switch task view (Eye, shared preference)
+- **Interaction**: a plain click selects a node; **Ctrl+click** (macOS: **Cmd+click**) a second node connects it to the already-selected node using the pre-selected mode (the selection is kept, so several connections can be made in a row); the **Spacebar** cycles the operation mode in the same `!`, `=`, `&` order; **Esc** or **clicking the empty background** deselects the current node. These shortcuts work **anywhere** while the Map panel is open (window-level), except inside text-entry fields where the keys must be typed normally
+- **Impossible match**: a node already linked to the selected task (any relation, either direction) cannot receive a new connection — hovering it shows a **not-allowed cursor** and a hint, and the Ctrl/Cmd+click is a no-op
+- **Filter-aware selection**: if the applied filters (or a deletion) remove the currently selected task from the visible set, the selection is dropped automatically — the user can only connect nodes that are visible
+- Selecting a node renders the task as a **Task Card** in the column, with its relations listed below — each relation row has its own **Break connection** button to remove just that edge. `related` and `duplicates` edges are symmetric: they appear (and can be broken) from **both** endpoints, like the reciprocal `blocks`/`blocked-by` pair
 
 ### Calendar View Features
 - Split layout (~70/30): a 7-column day grid (34 day cells) on the left, a scrollable task list for the selection on the right
@@ -785,6 +799,7 @@ The extension provides 9 panels accessible via the toolbar tabs (which ones are 
 | `lynvo.openBoard` | Lynvo: Open Project Board | Activity bar menu, Command Palette |
 | `lynvo.openInsights` | Lynvo: Open Insights View | Activity bar menu, Command Palette |
 | `lynvo.openTable` | Lynvo: Open Table View | Activity bar menu, Command Palette |
+| `lynvo.openMap` | Lynvo: Open Map View | Activity bar menu, Command Palette |
 | `lynvo.openCalendar` | Lynvo: Open Calendar View | Activity bar menu, Command Palette |
 | `lynvo.openEisenhower` | Lynvo: Open Eisenhower | Activity bar menu, Command Palette |
 | `lynvo.openActivity` | Lynvo: Open Activity Feed | Activity bar menu, Command Palette |
