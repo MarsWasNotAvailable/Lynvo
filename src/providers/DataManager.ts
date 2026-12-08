@@ -44,7 +44,7 @@ type BoardMetadata = {
 // `relation_block_added` / `relation_block_deleted` are kept for legacy entries.
 const generateRelationActivityType = (
   relationType: LynvoTaskRelationType,
-  verb: "added" | "deleted",
+  verb: "added" | "deleted" | "updated",
 ): LynvoActivityType => {
   switch (relationType) {
     case "blocks":
@@ -1695,6 +1695,50 @@ export class DataManager {
         `{${task.title}} <-> {${targetTask?.title || relation.targetTaskId}}`,
         instigator,
         { taskId, targetTaskId: relation.targetTaskId, metadata: { type: relation.type } },
+      );
+    });
+  }
+
+  public static async updateTaskRelation(
+    taskId: string,
+    relationId: string,
+    newType?: LynvoTaskRelationType,
+    newTargetTaskId?: string,
+  ): Promise<void> {
+    await this.mutateBoard(async (board) => {
+      const task = board.tasks[taskId];
+      if (!task) {return;}
+
+      const relations = task.relations || [];
+      const relationIndex = relations.findIndex((candidate) => candidate.id === relationId);
+      if (relationIndex === -1) {return;}
+      const relation = relations[relationIndex];
+
+      const nextType = newType ?? relation.type;
+      const nextTargetTaskId = newTargetTaskId ?? relation.targetTaskId;
+      if (nextType === relation.type && nextTargetTaskId === relation.targetTaskId) {return;}
+      if (nextTargetTaskId === taskId) {return;}
+
+      const targetTask = board.tasks[nextTargetTaskId];
+      if (!targetTask) {return;}
+
+      const instigator = await this.getSigningIdentity(board);
+      const nextRelation: LynvoTaskRelation = {
+        ...relation,
+        type: nextType,
+        targetTaskId: nextTargetTaskId,
+      };
+      const nextRelations = [...relations];
+      nextRelations[relationIndex] = nextRelation;
+      task.relations = nextRelations;
+      task.updatedAt = Date.now();
+      if (instigator) {task.lastModifiedBy = instigator.id;}
+      this.addActivity(
+        board,
+        generateRelationActivityType(nextType, "updated"),
+        `{${task.title}} <-> {${targetTask.title}}`,
+        instigator,
+        { taskId, targetTaskId: nextTargetTaskId, metadata: { type: nextType } },
       );
     });
   }

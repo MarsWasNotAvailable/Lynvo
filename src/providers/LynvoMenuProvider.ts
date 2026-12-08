@@ -20,16 +20,22 @@ export class LynvoMenuProvider
   // in order to properly re-render after a runtime display language switch
   private readonly menuItems: MenuItem[] = [
     {
+      label: "New Task",
+      command: "lynvo.quickCreateTask",
+      tooltip: "Create a new quick task",
+      icon: "add",
+    },
+    {
+      label: "Promote In-Code",
+      command: "lynvo.promoteTodo",
+      tooltip: "Promote the selected comments marked with TODO/IDEA/FIXME as tasks. Select the whole TODO comment body to include it as an editable description.",
+      icon: "code",
+    },
+    {
       label: "Open Board",
       command: "lynvo.openBoard",
       tooltip: "Open the main Kanban board",
       icon: "project",
-    },
-    {
-      label: "Open Insights",
-      command: "lynvo.openInsights",
-      tooltip: "Show project metrics",
-      icon: "graph",
     },
     {
       label: "Open Table",
@@ -68,28 +74,16 @@ export class LynvoMenuProvider
       icon: "warning",
     },
     {
+      label: "Open Insights",
+      command: "lynvo.openInsights",
+      tooltip: "Show project metrics",
+      icon: "graph",
+    },
+    {
       label: "Manage Labels",
       command: "lynvo.openLabels",
       tooltip: "Manage the board's labels",
       icon: "tag",
-    },
-    {
-      label: "New Task",
-      command: "lynvo.quickCreateTask",
-      tooltip: "Create a new quick task",
-      icon: "add",
-    },
-    {
-      label: "Promote TODO to Task",
-      command: "lynvo.promoteTodo",
-      tooltip: "Promote the selected comments marked with TODO/IDEA/FIXME as tasks. Select the whole TODO comment body to include it as an editable description.",
-      icon: "code",
-    },
-    {
-      label: "Sync Team Board",
-      command: "lynvo.syncBoard",
-      tooltip: "Synchronize Lynvo with the remote lynvo-sync branch",
-      icon: "sync",
     },
     {
       label: "Manage Identities",
@@ -98,16 +92,22 @@ export class LynvoMenuProvider
       icon: "account",
     },
     {
+      label: "Create Identity",
+      command: "lynvo.createIdentity",
+      tooltip: "Create a new identity (from GitHub or locally). Use 'Set Identity' to make it current.",
+      icon: "add",
+    },
+    {
       label: "Set Identity",
       command: "lynvo.setIdentity",
       tooltip: "Choose which identity signs your changes (createdBy / lastModifiedBy)",
       icon: "checklist",
     },
     {
-      label: "Create Identity",
-      command: "lynvo.createIdentity",
-      tooltip: "Create a new identity (from GitHub or locally). Use 'Set Identity' to make it current.",
-      icon: "add",
+      label: "Sync Team Board",
+      command: "lynvo.syncBoard",
+      tooltip: "Synchronize Lynvo with the remote lynvo-sync branch",
+      icon: "sync",
     },
     {
       label: "Install Agent Skills",

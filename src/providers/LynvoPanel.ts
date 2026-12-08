@@ -1287,6 +1287,9 @@ export class LynvoPanel {
               asCodeReference(message.codeReference),
               asPriority(message.priority),
               asNumber(message.dueDate),
+              [],
+              [],
+              asString(message.assigneeId),
             );
             webview.postMessage({ command: "createTaskResult", success: true });
             LynvoPanel.refreshDataAndScheduleSync();
@@ -1973,6 +1976,54 @@ export class LynvoPanel {
               return;
             }
             await DataManager.deleteTaskRelation(ownerId, relationId);
+            LynvoPanel.refreshDataAndScheduleSync();
+            return;
+          }
+          case "updateTaskRelation": {
+            // The webview sends the canonical owner (the task that stores the relation);
+            // fall back to `taskId` for older messages.
+            const ownerId = asString(message.ownerId) || asString(message.taskId);
+            const relationId = asString(message.relationId);
+            const newType = asRelationType(message.newType);
+            const newTargetTaskId = asString(message.newTargetTaskId);
+            if (!ownerId || !relationId || (!newType && !newTargetTaskId)) {
+              return;
+            }
+            const board = await DataManager.loadBoard();
+            const owner = board?.tasks[ownerId];
+            if (!board || !owner) {return;}
+            const relation = (owner.relations || []).find((candidate) => candidate.id === relationId);
+            if (!relation) {return;}
+            const oldTargetId = relation.targetTaskId;
+            const nextType = newType ?? relation.type;
+            const nextTargetId = newTargetTaskId ?? relation.targetTaskId;
+            if (nextType === relation.type && nextTargetId === oldTargetId) {return;}
+            if (nextTargetId === ownerId || !board.tasks[nextTargetId]) {return;}
+
+            // The edge is rewritten in BOTH comments (owner and each target),
+            // so render from a simulated board first;
+            // the board is committed only after every linked write succeeds.
+            const assignments: Record<string, BoardRelation[]> = {
+              [ownerId]: (owner.relations || []).map((candidate) =>
+                candidate.id === relationId
+                  ? { type: nextType, targetTaskId: nextTargetId }
+                  : { type: candidate.type, targetTaskId: candidate.targetTaskId },
+              ),
+            };
+            const sim = withSimulatedRelations(board, assignments);
+            const affected = Array.from(new Set([ownerId, oldTargetId, nextTargetId]));
+            let ok = true;
+            for (const affectedId of affected) {
+              const written = await syncLinkedTaskToCode(board, affectedId, {
+                relations: fullRelationLines(sim, affectedId),
+              });
+              if (!written) {ok = false;break;}
+            }
+            if (!ok) {
+              vscode.window.showErrorMessage(t(CODE_SYNC_ERROR));
+              return;
+            }
+            await DataManager.updateTaskRelation(ownerId, relationId, newType, newTargetTaskId);
             LynvoPanel.refreshDataAndScheduleSync();
             return;
           }

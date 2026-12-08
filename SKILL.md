@@ -546,7 +546,7 @@ Both **block** comments (`/* */`, `<!-- -->`, `--[[ ]]`) and **single-line** com
 
 - When a task has a `codeReference.todoId`, treat the **title** as the comment's first line (minus the marker) and the **description** as the comment body (before any `[ ]`/`[x]`/relation lines), and keep them in sync with the code.
 - Do **not** hand-edit the marker token (`lynvo-todo-…`); it is what binds the task to its comment.
-- To drop the link without deleting the task, use "Remove line" (removes the whole TODO comment, keeps the task on the board) or convert a broken task to a normal task.
+- To drop the link without deleting the task, use "Remove In-Code" (removes the whole TODO comment, keeps the task on the board) or convert a broken task to a normal task.
 
 ## Markdown Description Format
 
@@ -743,6 +743,7 @@ The extension provides 10 panels accessible via the toolbar tabs (which ones are
 - Checklist management (add, toggle, edit, delete items)
 - Task relations management (add/remove relations with type selector)
 - Column management (add, edit, reorder, delete)
+- **Filter row layout**: the search / label / priority filters (and the Board's Add-column button) are integrated at the top of the panel rather than the top bar, so the panel background is uniform under the filters — like the Map, Calendar and Eisenhower panels. The single shared separator between the top bar and every panel is the toolbar's bottom border. The task filters are shared **reusable components** (`FilterSearch`, `FilterLabels`, `FilterPriorities`, `FilterStatuses`, `FilterReset`) defined at module scope (stable identity, so the search input keeps focus across re-renders)
 - Search, and filter by priority or by label — the label filter also offers two special options: **My Skills** (tasks labelled with at least one of the active identity's skills; an All-Trade identity matches every task) and **None** (tasks carrying no label, free to be taken by anyone)
 - **Make it mine** (pickaxe) button on the task card header: assigns the task to the currently active identity; greyed out when no identity is active or the task is already assigned
 - The search field has a `×` to clear the search terms; the filters bar (Board, Calendar, Eisenhower) has a **Reset filters** `×` button that clears all task filters (search, label, priority, status)
@@ -752,10 +753,20 @@ The extension provides 10 panels accessible via the toolbar tabs (which ones are
 - **Workflow state buttons** on every task card (all card views): three fixed buttons in the order Backlog / Progress / Complete. The task's current state is greyed out and underlined (the "cursor"); clicking another state moves the task to that state's first matching column — "first" means the leftmost matching column on the board, which is the move target (states are derived from the `lynvo.columnsOfCompletions` / `lynvo.columnsOfProgression` settings); a state with no matching column is disabled
 
 ### Table View Features
-- Spreadsheet-style rows for all task fields; search, label, and priority come from the shared top-bar filters, and a **Statuses** (column) filter sits in that same top-bar row (right after Priorities, shown only on the Table panel)
-- **Sortable column headers**: clicking a header (Task, Status, Priority, Due, Checklist, Relations, Updated) sorts by that column; clicking it again toggles ascending/descending (an arrow marks the active column). Names sort alphabetically, priority by its rank order, checklist/relation counts numerically, and due/updated by date — tasks with no due date always sort to the end. Default sort is by Task (title)
-- The **Title** cell opens that task in the Board panel (hovering the title shows the hint)
-- A pinned **Add Task** row as the last (sticky) table row, so its inputs line up with the columns: title, status (no "first column" placeholder — it defaults to the first/leftmost column), priority, and a due-date input; the `+` button submits and only the title clears after each add
+- Spreadsheet-style rows for all task fields; the filter row (search, label, priority, and a **Statuses**/column filter) is integrated at the top of the panel (not the top bar) — the panel background is uniform under the filters, like the other panels
+- **Parametrized column widths**: every column width (header, data rows, and the pinned Add Task row) comes from a single `colWidths` source of truth inside `renderTableView`, so a column is resized in one place and the header/rows/add-row all stay aligned
+- **Sortable column headers**: clicking a header (Task, Status, Priority, Due, Assignee, Checklist, Relations, Updated) sorts by that column; clicking it again toggles ascending/descending (an arrow marks the active column). Names sort alphabetically, priority by its rank order, checklist/relation counts numerically, and due/updated by date — tasks with no due date always sort to the end, and **unassigned** tasks always sort to the end (the **Assignee** column sorts by the identity's `displayName@sourceId` label). Default sort is by Task (title). The **in-code** column is not sortable
+- **Task column**: the title is truncated with an ellipsis (hovering shows the full title); the description wraps and is capped to a few lines (the rest stays **scrollable**); when empty it shows an italic **`NA`** (Non-Attributed); a **Pen** button (to the right) opens in-place editing of **both** the title (an input) and the description (a textarea) — the Pen turns into a `×` to cancel, and **Enter** saves (commits via `editTask`, sending the other fields unchanged). The **in-code** column right after it holds a link button that opens the task's linked promoted task in your code (shown only when the task has a code reference)
+- **Status** column offers a **dropdown** to select the desired value (change via `updateTaskStatus`).
+- **Priority** column offers a **dropdown** to select the desired value (change via `setTaskPriority`).
+- **Due** column: clicking the date (with a small **calendar icon**) opens an inline date picker; it commits on blur or Enter (`setTaskDueDate`). It is capped to about the width of a date (~10 characters)
+- **Assignee** column (new): a dropdown that always offers the **active identity first**, then the others (each shown as `displayName@sourceId`), plus an **Unassigned** option — selecting one assigns the task (`assignTask`), and **Unassigned** clears it
+- **Fixed row height**: every data row is a fixed ~4-entries tall (it does not grow with content); the **Checklist** and **Relations** cells are editable in place (see below) and scroll beyond the first few entries
+- **Checklist in-place editing**: each entry is a real **checkbox** (toggles done via `updateChecklistItem`) + its text + a `×` to delete it (`deleteChecklistItem`); a sticky input + `+` at the bottom of the cell adds a new item (`addChecklistItem`) — Enter or `+` commits. The inline `×` and `+` buttons share a compact fixed width so they line up column-wise, and every inline `×` turns red on hover (like the Board's task edit form)
+- **Relations in-place editing**: each entry is a **type dropdown** + a **target-task dropdown** (both always editable in place — no Pen) + a `×` to delete the relation; a sticky type+task dropdown + `+` adds a new relation. The type options include **Blocks** alongside **Blocked by** (both edges of the pair are creatable — `blocks` is canonicalized to the target's `blocked-by`). Changing the type or the target commits in place via the **`updateTaskRelation`** command (no delete+add round-trip), using the relation's canonical owner + id; the extension rewrites the linked code comments on the owner and on both the old and the new target before committing. **Derived** relations (e.g. `blocks` seen from the opposite end) are shown read-only and rendered as a **clickable anchor** (link-colored target title, underline on hover) that smooth-scrolls to the referenced task's row and flashes it briefly — the jump is a no-op when that row is filtered out of the view. They can also only be deleted. An empty relation list shows an italic **`NA`**. The add-relation target dropdown **excludes tasks already linked** to this task (any relation, either direction — a pair carries at most one stored edge, same rule as the Map panel's impossible-match)
+- **Delete column** at the right end: a per-row trash-can button deletes the task; its header cell is empty, and the Add Task row's `+` button sits in that same column so it stays lined up
+- A pinned **Add Task** row as the last (sticky) table row, so its inputs line up with the columns: title, status (no "first column" placeholder — it defaults to the first/leftmost column), priority, a **Due** cell that is a plain **date input** (always visible, matching the column width), and an **Assignee** dropdown (the active identity first, plus **Unassigned**); the `+` button submits and only the title clears after each add (the chosen due date **and assignee** are kept for quick repeat adds)
+- **Column visibility toggles**: a right-aligned group of tick buttons on the filter row shows/hides a column across the header, the data rows and the Add Task row; the group wraps under the filters when the window shrinks (the state is webview-local and does not persist). The **Title**, **In-code** and **Delete** columns are essential and have **no toggle**
 
 ### Map View Features
 - Split layout (~70/30): the node graph on the left, a task column on the right; the column stretches to the full height of the map (the filter row and the zoom/hint row both live on the map side, so the column is a full-height sibling)
@@ -766,13 +777,18 @@ The extension provides 10 panels accessible via the toolbar tabs (which ones are
 - **Interaction**: a plain click selects a node; **Ctrl+click** (macOS: **Cmd+click**) a second node connects it to the already-selected node using the pre-selected mode (the selection is kept, so several connections can be made in a row); the **Spacebar** cycles the operation mode in the same `!`, `=`, `&` order; **Esc** or **clicking the empty background** deselects the current node. These shortcuts work **anywhere** while the Map panel is open (window-level), except inside text-entry fields where the keys must be typed normally
 - **Impossible match**: a node already linked to the selected task (any relation, either direction) cannot receive a new connection — hovering it shows a **not-allowed cursor** and a hint, and the Ctrl/Cmd+click is a no-op
 - **Filter-aware selection**: if the applied filters (or a deletion) remove the currently selected task from the visible set, the selection is dropped automatically — the user can only connect nodes that are visible
+- **Empty-column hint**: when no task is selected, a hint below the selection message reads "You can add a task with the Plus button."
 - Selecting a node renders the task as a **Task Card** in the column, with its relations listed below — each relation row has its own **Break connection** button to remove just that edge. `related` and `duplicates` edges are symmetric: they appear (and can be broken) from **both** endpoints, like the reciprocal `blocks`/`blocked-by` pair
 
 ### Calendar View Features
 - Split layout (~70/30): a 7-column day grid (34 day cells) on the left, a scrollable task list for the selection on the right
-- Month picker at the top; day cells show only numbers, with a centered count badge when (filtered) tasks are due that day
+- **Filters on the first row** (like the other panels)
+- The month picker sits at the **bottom** of the calendar column, flanked by `‹` / `›` buttons that step to the previous / next month (clamped to the picker's ±12-month range), sharing that single bottom row with the drag-and-drop hint (two sub-sections) — like the Map panel's zoom + legend row.
+- Day cells show only numbers, with a centered count badge when (filtered) tasks are due that day
 - **Tray cell** (cell #0, top-left): hosts every task without a due date; dropping a task card on it clears that due date (`duedate_deleted`)
 - **Selection**: click a day to select it; Shift+click another day to select the inclusive range — the task list then shows every task due within the selection
+- **Horizontal swipe** (trackpad gesture) steps the month (swipe left = next month); it is ignored while the panel is actually scrollable horizontally, during a pinch-zoom, or for vertical gestures
+- **Empty-column hint**: when the task list is empty, a hint below the no-tasks message reads "You can add a task with the Plus button."
 - **Filters**: search, label, and priority filters are shared with the Board panel; the status (column) filter is calendar-only; day-cell badges reflect the filtered counts, not the absolute ones
 - **Drag-and-drop**: dropping a task card on a day cell sets its due date to that day (`duedate_updated`); works while search/filters are active
 - **Overdue nudge**: when the selection reaches into the past, a banner offers to clear the past-due tasks' due dates so they move into the Tray
@@ -785,11 +801,14 @@ The extension provides 10 panels accessible via the toolbar tabs (which ones are
 - Each quadrant cell shows the priority name (colored) and a centered count badge with the (filtered) task count at that priority; the selected cell is outlined
 - **Filters**: search, label, and status (column) filters are shared with the Board and Calendar panels; the quadrant is the priority selector, so there is no priority dropdown here; cell badges reflect the filtered counts, not the absolute ones
 - **Add task**: the priority is prefilled with the selected quadrant; the new task lands in the first backlog column (neither a progression nor a completion column)
-- **Drag-and-drop**: dropping a task card on a quadrant cell sets its priority to that cell's priority (`priority_updated`)
+- **Drag-and-drop**: dropping a task card on a quadrant cell sets its priority to that cell's priority (`priority_updated`); a hint row at the bottom of the quadrant column reminds that tasks can be dragged between cells and the Tasks View column
+- **Empty-column hint**: when the task list is empty, a hint below the no-tasks message reads "You can add a task with the Plus button."
 - **Broom** (remove all): deletes every task at the selected priority — across all columns — with a confirmation prompt
 - Task cards render exactly as on the Board (collapsed / normal / full, cycled by the shared Eye button; the preference persists per user)
 
 ## VS Code Commands Reference
+
+The **activity bar menu** order mirrors the panel selector: New Task, Promote In-Code, Open Board, Open Table, Open Map, Open Calendar, Open Eisenhower, Open Activity, Open Conflicts, Open Insights, Manage Labels, Manage Identities, Create Identity, Set Identity, Sync Team Board, Install Agent Skills, Switch Language, Show Settings.
 
 | Command | Title | Context |
 |---|---|---|
@@ -806,7 +825,7 @@ The extension provides 10 panels accessible via the toolbar tabs (which ones are
 | `lynvo.openConflicts` | Lynvo: Open Conflict Center | Activity bar menu, Command Palette |
 | `lynvo.openLabels` | Lynvo: Open Labels Manager | Activity bar menu, Command Palette |
 | `lynvo.quickCreateTask` | Lynvo: Quick Create Task | Activity bar menu, Command Palette |
-| `lynvo.promoteTodo` | Lynvo: Promote TODO to Task | Editor context menu (right-click on a TODO selection) |
+| `lynvo.promoteTodo` | Lynvo: Promote In-Code | Editor context menu (right-click on a TODO selection) |
 | `lynvo.syncBoard` | Lynvo: Sync Team Board | Activity bar menu, Command Palette |
 | `lynvo.installSkills` | Lynvo: Install Agent Skills | Activity bar menu, Command Palette |
 
@@ -833,6 +852,7 @@ The extension provides 10 panels accessible via the toolbar tabs (which ones are
 | `deleteChecklistItem` | `{ taskId, itemId }` |
 | `addTaskRelation` | `{ taskId, targetTaskId, relationType }` |
 | `deleteTaskRelation` | `{ taskId, relationId }` |
+| `updateTaskRelation` | `{ ownerId, taskId, relationId, newType?, newTargetTaskId? }` — in-place type/target edit (Table panel) |
 | `createColumn` | `{ title, color }` |
 | `editColumn` | `{ colId, title, color }` |
 | `deleteColumn` | `{ colId }` |

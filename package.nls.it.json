@@ -13,7 +13,7 @@
   "command.openLabels": "Lynvo: Gestisci etichette",
   "command.quickCreateTask": "Lynvo: Nuovo compito",
   "command.syncBoard": "Lynvo: Sincronizza tabellone del team",
-  "command.promoteTodo": "Lynvo: Promuovi TODO a compito",
+  "command.promoteTodo": "Lynvo: Promuovi In-Code a compito",
   "command.installSkills": "Lynvo: Installa skills dell'agente",
   "command.setLanguage": "Lynvo: Cambia lingua",
   "command.showSettings": "Lynvo: Mostra impostazioni",

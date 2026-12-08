@@ -79,7 +79,7 @@ async function promoteTodo(): Promise<void> {
      return;
    }
    if (editor.selection.isEmpty) {
-     vscode.window.showErrorMessage(t("Select one or more TODO lines first."));
+     vscode.window.showErrorMessage(t("Select at least 1 In-Code Task to be promoted to a Board Task"));
      return;
    }
 

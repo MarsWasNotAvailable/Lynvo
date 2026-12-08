@@ -44,6 +44,7 @@ type WebviewOutboundMessage =
       labelIds: string[];
       priority: Priority;
       dueDate?: number;
+      assigneeId?: string;
     }
   | {
       command: "editTask";
@@ -69,6 +70,14 @@ type WebviewOutboundMessage =
       relationType: LynvoTaskRelationType;
     }
   | { command: "deleteTaskRelation"; ownerId: string; relationId: string }
+  | {
+      command: "updateTaskRelation";
+      ownerId: string;
+      taskId: string;
+      relationId: string;
+      newType?: LynvoTaskRelationType;
+      newTargetTaskId?: string;
+    }
   | { command: "createColumn"; title: string; color: string }
   | { command: "editColumn"; colId: string; title: string; color: string }
   | { command: "deleteColumn"; colId: string }
@@ -492,14 +501,6 @@ const SortIcon = ({ direction }: { direction: "asc" | "desc" }) => {
   );
 };
 
-const iconButtonStyle: React.CSSProperties = {
-  padding: "2px 5px",
-  lineHeight: 0,
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-};
-
 // Chain-link glyph marking a task that is promoted / linked to a TODO comment in code.
 const LinkIcon = () => (
   <svg
@@ -539,8 +540,28 @@ const BreakLinkIcon = () => (
   </svg>
 );
 
+const CalendarIcon = () => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width="14"
+    height="14"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+    <line x1="16" y1="2" x2="16" y2="6" />
+    <line x1="8" y1="2" x2="8" y2="6" />
+    <line x1="3" y1="10" x2="21" y2="10" />
+  </svg>
+);
+
 // Table panel sortable column headers.
-type TableSortKey = "task" | "status" | "priority" | "due" | "checklist" | "relations" | "updated";
+type TableSortKey = "task" | "status" | "priority" | "due" | "assignee" | "checklist" | "relations" | "updated";
 
 type MapNodePosition = { x: number; y: number };
 type MapDragState = {
@@ -1005,7 +1026,8 @@ const lynvoStyles = `
     color-scheme: light dark;
     --lynvo-border: var(--vscode-widget-border, #3d444d);
     --lynvo-panel: var(--vscode-sideBar-background, #161b22);
-    --lynvo-panel-strong: var(--vscode-editorWidget-background, #1f242c);
+    --lynvo-panel-background: #f195e003;
+    --lynvo-panel-strong: var(--vscode-editorWidget-background, #1f242c00);
     --lynvo-card-bg: var(--vscode-editor-background, #0d1117);
     --lynvo-hover: var(--vscode-list-hoverBackground, #1f2937);
     --lynvo-code-link: var(--vscode-editorComment-foreground, #3fb950);
@@ -1070,7 +1092,7 @@ const lynvoStyles = `
        track would grow to the content's width, so inner overflow-auto
        panels (e.g. the identities table) would never got a chance to scroll. */
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    gap: 10px;
     padding: 16px;
     overflow: hidden;
   }
@@ -1167,6 +1189,7 @@ const lynvoStyles = `
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
+    padding: 10px;
   }
 
   .lynvo-filters {
@@ -1265,6 +1288,10 @@ const lynvoStyles = `
   .icon-btn.delete:hover {
     border-color: #f85149;
     color: #f85149;
+  }
+
+  .lynvo-relation-anchor:hover {
+    text-decoration: underline;
   }
 
   .lynvo-map-controls {
@@ -1461,6 +1488,96 @@ const lynvoStyles = `
   }
 `;
 
+const iconButtonStyle: React.CSSProperties = {
+  padding: "2px 5px",
+  lineHeight: 0,
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+};
+
+const panelsUniformBackgroundShape: React.CSSProperties = {
+  backgroundColor: "var(--lynvo-panel-background)",
+  borderRadius: "8px",
+};
+
+// Reusable task-filter controls, shared by every panel that lists tasks
+// (Board, Table, Calendar, Eisenhower, Map).
+// Defined at module scope (not inside App) so that React keeps a stable
+// component identity across re-renders: defining them per render would
+// remount the search <input> on every keystroke and drop focus.
+const FilterSearch = ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
+  <div style={{ position: "relative" }}>
+    <input
+      className="lynvo-search"
+      placeholder={t("Search tasks...")}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      style={{ paddingRight: value.length > 0 ? "26px" : undefined }}
+      aria-label={t("Search tasks")}
+    />
+    {value.length > 0 && (
+      <button
+        type="button"
+        onClick={() => onChange("")}
+        title={t("Clear search")}
+        aria-label={t("Clear search")}
+        style={{
+          position: "absolute",
+          right: "4px",
+          top: "50%",
+          transform: "translateY(-50%)",
+          border: "none",
+          background: "transparent",
+          padding: "2px 4px",
+          margin: 0,
+          cursor: "pointer",
+          color: "var(--vscode-descriptionForeground)",
+          fontSize: "14px",
+          lineHeight: 1,
+          display: "inline-flex",
+          alignItems: "center",
+        }}
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+    )}
+  </div>
+);
+
+const FilterLabels = ({ value, onChange, labels }: { value: string; onChange: (value: string) => void; labels: LynvoLabel[] }) => (
+  <select value={value} onChange={(e) => onChange(e.target.value)} style={{ padding: "6px" }}>
+    <option value="">{t("All labels")}</option>
+    {labels.map((label) => (
+      <option key={label.id} value={label.id}>{label.name}</option>
+    ))}
+    <option value={MY_SKILLS_FILTER}>{t("My Skills")}</option>
+    <option value={NO_LABELS_FILTER}>{t("None")}</option>
+  </select>
+);
+
+const FilterPriorities = ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
+  <select value={value} onChange={(e) => onChange(e.target.value)} style={{ padding: "6px" }}>
+    <option value="">{t("All priorities")}</option>
+    {PRIORITY_NAMES_ORDERED.map((p) => (
+      <option key={p} value={p}>{t(p)}</option>
+    ))}
+  </select>
+);
+
+const FilterStatuses = ({ value, onChange, columns }: { value: string; onChange: (value: string) => void; columns: LynvoColumn[] }) => (
+  <select value={value} onChange={(e) => onChange(e.target.value)} style={{ padding: "6px" }}>
+    <option value="">{t("All statuses")}</option>
+    {columns.map((col) => (
+      <option key={col.id} value={col.id}>{col.title}</option>
+    ))}
+  </select>
+);
+
+const FilterReset = ({ onReset, disabled }: { onReset: () => void; disabled: boolean }) => (
+  <button type="button" className="icon-btn" style={iconButtonStyle} onClick={onReset} disabled={disabled} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
+);
+
 export const App: React.FC = () => {
   const [boardData, setBoardData] = useState<LynvoBoard | null>(null);
   // A runtime language-switch to re-renders the whole view
@@ -1586,10 +1703,22 @@ export const App: React.FC = () => {
   const [quickTaskStatus, setQuickTaskStatus] = useState("");
   const [quickTaskPriority, setQuickTaskPriority] = useState<Priority>(DEFAULT_PRIORITY);
   const [quickTaskDueDate, setQuickTaskDueDate] = useState("");
+  // The last-used assignee is kept after each add (like the due date) for quick repeat adds.
+  const [quickTaskAssignee, setQuickTaskAssignee] = useState("");
+  // Table panel in-place editing state (one active edit at a time per field).
+  const [tableTextEdit, setTableTextEdit] = useState<{ taskId: string; title: string; description: string } | null>(null);
+  const [tableDueEditTaskId, setTableDueEditTaskId] = useState<string | null>(null);
+  const [tableNewChecklist, setTableNewChecklist] = useState<{ taskId: string; text: string } | null>(null);
+  const [tableNewRelation, setTableNewRelation] = useState<{ taskId: string; type: LynvoTaskRelationType; targetTaskId: string } | null>(null);
+  // Table panel: the hidden (toggled off) column keys; the Title column is always visible.
+  const [tableHiddenColumns, setTableHiddenColumns] = useState<string[]>([]);
   // Table panel: the sortable column header currently active and its direction.
   // Default sort is by Task (title), ascending.
   const [tableSortKey, setTableSortKey] = useState<TableSortKey>("task");
   const [tableSortDir, setTableSortDir] = useState<"asc" | "desc">("asc");
+  // The row briefly highlighted after a jump from a derived relation link.
+  const [tableFlashTaskId, setTableFlashTaskId] = useState<string | null>(null);
+  const tableFlashTimeoutRef = useRef<number | null>(null);
 
   // Calendar panel: the month displayed in the picker (1 = January)
   // and the selected day cell (local midnight timestamp). Both default to today.
@@ -1598,6 +1727,10 @@ export const App: React.FC = () => {
   const [selectedDay, setSelectedDay] = useState<number>(() => startOfDayLocal(Date.now()));
   // End of the day range selection (start-of-day timestamp); 0 = single day.
   const [selectedDayEnd, setSelectedDayEnd] = useState<number>(0);
+  // Calendar panel: the panel root (for the horizontal-swipe month change, which
+  // must yield to a real horizontal scroll) and the last swipe trigger timestamp.
+  const calendarRootRef = useRef<HTMLDivElement | null>(null);
+  const calendarSwipeRef = useRef<number>(0);
   // Status (column) filter for the Calendar / Eisenhower task lists; "" = all statuses.
   const [statusFilter, setStatusFilter] = useState<string>("");
   // Eisenhower panel: the selected quadrant (priority) cell.
@@ -2300,10 +2433,13 @@ export const App: React.FC = () => {
       labelIds: [],
       priority: quickTaskPriority,
       dueDate: fromDateInputValue(quickTaskDueDate),
+      assigneeId: quickTaskAssignee || undefined,
     });
     // Rarely would the user want to add the same title twice in a row:
     // clear the input after each add.
     setQuickTaskTitle("");
+    // The chosen due date is kept so the user can add several tasks for the same day
+    // without re-picking it.
   };
 
   // Shared Create Task form, used at :
@@ -3377,9 +3513,9 @@ export const App: React.FC = () => {
                       padding: "2px 6px",
                       borderRadius: "3px",
                     }}
-                    title={t("Remove the TODO line from the code (the task stays on the board)")}
+                    title={t("Remove the TODO from the code (the task stays on the board)")}
                   >
-                    {t("Remove line")}
+                    {t("Remove In-Code")}
                   </button>
                 )}
               </div>
@@ -3614,8 +3750,8 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div style={{ flex: "1 1 0px", minHeight: 0, display: "flex", flexDirection: "column", padding: "20px", backgroundColor: "var(--lynvo-panel)", borderRadius: "8px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+      <div style={{ ...panelsUniformBackgroundShape, display: "flex", flex: "1 1 0px", flexDirection: "column", minHeight: 0, padding: "20px" }}>
+        <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", marginBottom: "16px" }}>
           <h2 style={{ margin: 0 }}>{t("Manage Labels")}</h2>
           <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
             <select
@@ -3647,11 +3783,9 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ fontSize: "12px", color: "var(--vscode-descriptionForeground)", marginBottom: "12px" }}>
+        <div style={{ fontSize: "11px", color: "var(--vscode-descriptionForeground)", marginBottom: "12px" }}>
           {t("Label names must be a single word or a compact token (e.g. UI, R&D, CI-CD). Spaces and the # symbol are not allowed.")}
-        </div>
-
-        <div style={{ fontSize: "12px", color: "var(--vscode-descriptionForeground)", marginBottom: "12px" }}>
+          <br/>
           {t("Only labels currently in use are counted. See Completion Columns setting.")}
         </div>
 
@@ -3881,6 +4015,30 @@ export const App: React.FC = () => {
       }
     };
 
+    // Step to the previous / next month, clamped to the range the picker offers.
+    const stepCalendarMonth = (delta: number) => {
+      const now = new Date();
+      const offset = (calendarYear - now.getFullYear()) * 12 + (calendarMonth - 1 - now.getMonth());
+      const next = Math.min(12, Math.max(-12, offset + delta));
+      const d = new Date(now.getFullYear(), now.getMonth() + next, 1);
+      setCalendarYear(d.getFullYear());
+      setCalendarMonth(d.getMonth() + 1);
+    };
+
+    // Horizontal swipe (trackpad gesture) changes the month.
+    // Guarded so that it never steals a real horizontal scroll (the panel scrolls
+    // horizontally when the window is narrow), a pinch-zoom, or a vertical gesture.
+    const handleCalendarSwipe = (e: React.WheelEvent<HTMLDivElement>) => {
+      if (e.ctrlKey || e.metaKey) {return;}
+      const root = calendarRootRef.current;
+      if (!root || root.scrollWidth > root.clientWidth + 1) {return;}
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 20) {return;}
+      const now = Date.now();
+      if (now - calendarSwipeRef.current < 350) {return;}
+      calendarSwipeRef.current = now;
+      stepCalendarMonth(e.deltaX > 0 ? 1 : -1);
+    };
+
     const formatDay = (ts: number) =>
       new Date(ts).toLocaleDateString(undefined, {
         weekday: "long",
@@ -3908,76 +4066,18 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div style={{ display: "flex", gap: "16px", height: "100%", minHeight: 0, alignItems: "stretch", overflowX: "auto" }}>
+      <div ref={calendarRootRef} onWheel={handleCalendarSwipe}
+          style={{ ...panelsUniformBackgroundShape, alignItems: "stretch", display: "flex", gap: "16px", height: "100%", minHeight: 0, overflowX: "auto" }}
+      >
         <div style={{ flex: "7 1 0px", minWidth: "320px", display: "flex", flexDirection: "column", gap: "10px" }}>
-          <select value={monthValue} onChange={(e) => onMonthChange(e.target.value)} style={{ padding: "6px" }}>
-            {monthOptions.map((option) => (
-              <option key={`${option.year}-${option.month}`} value={`${option.year}-${option.month}`}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-            <div style={{ position: "relative" }}>
-              <input
-                className="lynvo-search"
-                placeholder={t("Search tasks...")}
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                style={{ paddingRight: searchTerm.length > 0 ? "26px" : undefined }}
-                aria-label={t("Search tasks")}
-              />
-              {searchTerm.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSearchTerm("")}
-                  title={t("Clear search")}
-                  aria-label={t("Clear search")}
-                  style={{
-                    position: "absolute",
-                    right: "4px",
-                    top: "50%",
-                    transform: "translateY(-50%)",
-                    border: "none",
-                    background: "transparent",
-                    padding: "2px 4px",
-                    margin: 0,
-                    cursor: "pointer",
-                    color: "var(--vscode-descriptionForeground)",
-                    fontSize: "14px",
-                    lineHeight: 1,
-                    display: "inline-flex",
-                    alignItems: "center",
-                  }}
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
-              )}
+          <div className="lynvo-actions">
+            <div className="lynvo-filters">
+              <FilterSearch value={searchTerm} onChange={setSearchTerm} />
+              <FilterLabels value={activeFilterLabel} onChange={setActiveFilterLabel} labels={Object.values(boardData.labels ?? {})} />
+              <FilterPriorities value={activePriorityFilter} onChange={setActivePriorityFilter} />
+              <FilterStatuses value={statusFilter} onChange={setStatusFilter} columns={sortedColumns} />
+              <FilterReset onReset={resetFilters} disabled={!isFiltering} />
             </div>
-            <select value={activeFilterLabel} onChange={(e) => setActiveFilterLabel(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All labels")}</option>
-              {boardData?.labels &&
-                Object.values(boardData.labels).map((label) => (
-                  <option key={label.id} value={label.id}>
-                    {label.name}
-                  </option>
-                ))}
-              <option value={MY_SKILLS_FILTER}>{t("My Skills")}</option>
-              <option value={NO_LABELS_FILTER}>{t("None")}</option>
-            </select>
-            <select value={activePriorityFilter} onChange={(e) => setActivePriorityFilter(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All priorities")}</option>
-              {PRIORITY_NAMES_ORDERED.map((p) => (
-                <option key={p} value={p}>{t(p)}</option>
-              ))}
-            </select>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All statuses")}</option>
-              {sortedColumns.map((col) => (
-                <option key={col.id} value={col.id}>{col.title}</option>
-              ))}
-            </select>
-            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
           </div>
           <div style={{ flex: 1, minHeight: "120px", display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gridAutoRows: "1fr", gap: "6px" }}>
             {/* The Tray cell at day cell #0: hosts every task without a due date. */}
@@ -4039,6 +4139,22 @@ export const App: React.FC = () => {
               );
             })}
           </div>
+          <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <button type="button" className="icon-btn" onClick={() => stepCalendarMonth(-1)} title={t("Previous month")} aria-label={t("Previous month")} style={iconButtonStyle}>‹</button>
+              <select value={monthValue} onChange={(e) => onMonthChange(e.target.value)} style={{ padding: "6px" }}>
+                {monthOptions.map((option) => (
+                  <option key={`${option.year}-${option.month}`} value={`${option.year}-${option.month}`}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <button type="button" className="icon-btn" onClick={() => stepCalendarMonth(1)} title={t("Next month")} aria-label={t("Next month")} style={iconButtonStyle}>›</button>
+            </div>
+            <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
+              {t("You can drag-and-drop a task between cells and the Tasks View column.")}
+            </div>
+          </div>
         </div>
 
         <div
@@ -4080,6 +4196,7 @@ export const App: React.FC = () => {
             ) : tasksOfTheDay.length === 0 ? (
               <div style={{ opacity: 0.6, padding: "10px" }}>
                 { t("No tasks for this day under the specified filters.") }
+                <div>{t("You can add a task with the Plus button.")}</div>
               </div>
             ) : (
               <>
@@ -4157,63 +4274,15 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div style={{ display: "flex", gap: "16px", height: "100%", minHeight: 0, alignItems: "stretch", overflowX: "auto" }}>
+      <div style={{ ...panelsUniformBackgroundShape, alignItems: "stretch", display: "flex", gap: "16px", height: "100%", minHeight: 0, overflowX: "auto" }}>
         <div style={{ flex: "7 1 0px", minWidth: "320px", display: "flex", flexDirection: "column", gap: "10px" }}>
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-            <div style={{ position: "relative" }}>
-              <input
-                className="lynvo-search"
-                placeholder={t("Search tasks...")}
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                style={{ paddingRight: searchTerm.length > 0 ? "26px" : undefined }}
-                aria-label={t("Search tasks")}
-              />
-              {searchTerm.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSearchTerm("")}
-                  title={t("Clear search")}
-                  aria-label={t("Clear search")}
-                  style={{
-                    position: "absolute",
-                    right: "4px",
-                    top: "50%",
-                    transform: "translateY(-50%)",
-                    border: "none",
-                    background: "transparent",
-                    padding: "2px 4px",
-                    margin: 0,
-                    cursor: "pointer",
-                    color: "var(--vscode-descriptionForeground)",
-                    fontSize: "14px",
-                    lineHeight: 1,
-                    display: "inline-flex",
-                    alignItems: "center",
-                  }}
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
-              )}
+          <div className="lynvo-actions">
+            <div className="lynvo-filters">
+              <FilterSearch value={searchTerm} onChange={setSearchTerm} />
+              <FilterLabels value={activeFilterLabel} onChange={setActiveFilterLabel} labels={Object.values(boardData.labels ?? {})} />
+              <FilterStatuses value={statusFilter} onChange={setStatusFilter} columns={sortedColumns} />
+              <FilterReset onReset={resetFilters} disabled={!isFiltering} />
             </div>
-            <select value={activeFilterLabel} onChange={(e) => setActiveFilterLabel(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All labels")}</option>
-              {boardData?.labels &&
-                Object.values(boardData.labels).map((label) => (
-                  <option key={label.id} value={label.id}>
-                    {label.name}
-                  </option>
-                ))}
-              <option value={MY_SKILLS_FILTER}>{t("My Skills")}</option>
-              <option value={NO_LABELS_FILTER}>{t("None")}</option>
-            </select>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All statuses")}</option>
-              {sortedColumns.map((col) => (
-                <option key={col.id} value={col.id}>{col.title}</option>
-              ))}
-            </select>
-            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
           </div>
           <div style={{ flex: 1, minHeight: "120px", display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gridAutoRows: "1fr", gap: "10px" }}>
             {PRIORITY_NAMES_ORDERED.map((name) => {
@@ -4245,6 +4314,9 @@ export const App: React.FC = () => {
                 </button>
               );
             })}
+          </div>
+          <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
+            {t("You can drag-and-drop a task between cells and the Tasks View column.")}
           </div>
         </div>
 
@@ -4289,6 +4361,7 @@ export const App: React.FC = () => {
             ) : tasksOfThePriority.length === 0 ? (
               <div style={{ opacity: 0.6, padding: "10px" }}>
                 { t("No tasks for this priority under the specified filters.") }
+                <div>{t("You can add a task with the Plus button.")}</div>
               </div>
             ) : (
               tasksOfThePriority.map(renderTaskCard)
@@ -4621,8 +4694,8 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div style={{ display: "flex", flexDirection: "column", minHeight: "0" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "8px" }}>
+      <div style={{ ...panelsUniformBackgroundShape, display: "flex", flex: "1 1 0px", flexDirection: "column", minHeight: "0", padding: "20px" }}>
+        <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", marginBottom: "14px", flexWrap: "wrap", gap: "8px" }}>
           <div>
             <h2 style={{ margin: 0 }}>{t("Identities")}</h2>
             <div style={{ fontSize: "11px", color: "var(--vscode-descriptionForeground)" }}>
@@ -5323,7 +5396,7 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div style={{ display: "flex", gap: "20px", flexWrap: "wrap", overflowY: "auto" }}>
+      <div style={{ ...panelsUniformBackgroundShape, display: "flex", flex: "1 1 0px", gap: "20px", flexWrap: "wrap", minHeight: "0", overflowY: "auto" }}>
         <div style={{ flex: "1 1 100%", backgroundColor: "var(--vscode-editor-inactiveSelectionBackground)", padding: "20px", borderRadius: "6px" }}>
           <h2 style={{ marginTop: 0 }}>{t("Project Progress")}</h2>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
@@ -5498,72 +5571,19 @@ export const App: React.FC = () => {
     ];
 
     return (
-      <div style={{ height: "100%", minHeight: 0, display: "flex", gap: "16px", alignItems: "stretch", overflowX: "auto" }}>
+      <div style={{ ...panelsUniformBackgroundShape, alignItems: "stretch", display: "flex", gap: "16px", height: "100%", minHeight: 0, overflowX: "auto" }}>
         <div style={{ flex: "7 1 0px", minWidth: "420px", display: "flex", flexDirection: "column", gap: "10px" }}>
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-          <div style={{ position: "relative" }}>
-            <input
-              className="lynvo-search"
-                placeholder={t("Search tasks...")}
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                style={{ paddingRight: searchTerm.length > 0 ? "26px" : undefined }}
-                aria-label={t("Search tasks")}
-              />
-              {searchTerm.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSearchTerm("")}
-                  title={t("Clear search")}
-                  aria-label={t("Clear search")}
-                  style={{
-                    position: "absolute",
-                    right: "4px",
-                    top: "50%",
-                    transform: "translateY(-50%)",
-                    border: "none",
-                    background: "transparent",
-                    padding: "2px 4px",
-                    margin: 0,
-                    cursor: "pointer",
-                    color: "var(--vscode-descriptionForeground)",
-                    fontSize: "14px",
-                    lineHeight: 1,
-                    display: "inline-flex",
-                    alignItems: "center",
-                  }}
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
-              )}
-            </div>
-            <select value={activeFilterLabel} onChange={(e) => setActiveFilterLabel(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All labels")}</option>
-              {boardData?.labels &&
-                Object.values(boardData.labels).map((label) => (
-                  <option key={label.id} value={label.id}>
-                    {label.name}
-                  </option>
-                ))}
-              <option value={MY_SKILLS_FILTER}>{t("My Skills")}</option>
-              <option value={NO_LABELS_FILTER}>{t("None")}</option>
-            </select>
-            <select value={activePriorityFilter} onChange={(e) => setActivePriorityFilter(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All priorities")}</option>
-              {PRIORITY_NAMES_ORDERED.map((p) => (
-                <option key={p} value={p}>{t(p)}</option>
-              ))}
-            </select>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All statuses")}</option>
-              {sortedColumns.map((col) => (
-                <option key={col.id} value={col.id}>{col.title}</option>
-              ))}
-            </select>
-            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
+        <div className="lynvo-actions">
+          <div className="lynvo-filters">
+            <FilterSearch value={searchTerm} onChange={setSearchTerm} />
+            <FilterLabels value={activeFilterLabel} onChange={setActiveFilterLabel} labels={Object.values(boardData.labels ?? {})} />
+            <FilterPriorities value={activePriorityFilter} onChange={setActivePriorityFilter} />
+            <FilterStatuses value={statusFilter} onChange={setStatusFilter} columns={sortedColumns} />
+            <FilterReset onReset={resetFilters} disabled={!isFiltering} />
           </div>
-          <div
-            ref={mapViewportRef}
+        </div>
+        <div
+          ref={mapViewportRef}
             className={`lynvo-task-map${isMapPanning ? " panning" : ""}`}
             tabIndex={0}
             onWheel={handleMapWheel}
@@ -5762,10 +5782,16 @@ export const App: React.FC = () => {
                   )}
                 </>
               ) : (
-                <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
-                  {t("Select a task to see its details here.")
-                  + `\n${t("Use the spacebar to quickly switch the relation type to add.")}`}
-                </div>
+                <>
+                  <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px", marginBottom: "2px" }}>
+                    {t("No task currently selected.")}
+                  </div>
+                  <div style={{ color: "var(--vscode-descriptionForeground)", fontSize: "12px" }}>
+                    {t("You can add a task with the Plus button.")}
+                    <br/>
+                    {t("You can use the spacebar to quickly switch the relation type to add.")}
+                  </div>
+                </>
               )}
             </div>
           </div>
@@ -5773,8 +5799,172 @@ export const App: React.FC = () => {
     );
   };
 
+  // Board panel: the columns with their task cards, plus the add-column form.
+  const renderBoardView = () => {
+    if (!boardData) {return null;}
+
+    return (
+      <div style={{ ...panelsUniformBackgroundShape, display: "flex", flexDirection: "column", height: "100%", minHeight: 0, gap: "10px" }}>
+        <div className="lynvo-actions">
+          <div className="lynvo-filters">
+            <FilterSearch value={searchTerm} onChange={setSearchTerm} />
+            <FilterLabels value={activeFilterLabel} onChange={setActiveFilterLabel} labels={Object.values(boardData.labels ?? {})} />
+            <FilterPriorities value={activePriorityFilter} onChange={setActivePriorityFilter} />
+            <FilterReset onReset={resetFilters} disabled={!isFiltering} />
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setIsAddingColumn((v) => !v)}
+            title={t("Add column")}
+            aria-label={t("Add column")}
+            style={{
+              ...iconButtonStyle,
+              width: "32px",
+              height: "32px",
+              ...(isAddingColumn
+                ? { background: "var(--vscode-button-background)", color: "var(--vscode-button-foreground)" }
+                : {}),
+            }}
+          >
+            <AddColumnIcon />
+          </button>
+        </div>
+        <div className="lynvo-board" style={{ flex: "1 1 0px", minHeight: 0 }}>
+        {sortedColumns.map((col) => {
+          const columnTasks = getTasksByStatusFiltered(col.id);
+          const lingeringRefs = tasks.filter(
+            (t) => t.status === col.id && Boolean(t.codeReference?.todoId),
+          ).length;
+
+          return (
+            <div
+              key={col.id}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (draggedColumnRef.current) {
+                  setDragOverColumnId(col.id);
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (draggedColumnRef.current) {
+                  handleColumnDrop(col.id);
+                } else {
+                  handleDrop(e, col.id);
+                }
+              }}
+              onDragEnter={() => {
+                dragOverTaskRef.current = null;
+              }}
+	                style={{
+	                  borderTop: `4px solid ${col.color}`,
+	                  ...(dragOverColumnId === col.id && draggedColumnRef.current ? { boxShadow: "0 0 0 2px var(--vscode-focusBorder)" } : {}),
+	                }}
+	                className="lynvo-column"
+	              >
+              {editingColId === col.id ? (
+                <div style={{ display: "flex", gap: "5px", marginBottom: "15px", alignItems: "center", backgroundColor: "var(--vscode-editor-background)", padding: "8px", borderRadius: "6px", position: "sticky", top: "-12px", zIndex: 5, boxShadow: "0 8px 12px -10px rgba(0, 0, 0, 0.75)" }}>
+                  <button className="icon-btn" onClick={() => moveColumn(col.id, "left")}>{"<"}</button>
+                  <input type="color" value={editColColor} onChange={(e) => setEditColColor(e.target.value)} title={t("Pick column color")} />
+                  <input value={editColTitle} onChange={(e) => setEditColTitle(e.target.value)} style={{ flex: 1, padding: "4px", width: "100px" }} />
+                  <button className="icon-btn" onClick={() => moveColumn(col.id, "right")}>{">"}</button>
+                  <button className="icon-btn" onClick={saveEditColumn} title={t("Save")} aria-label={t("Save")} style={iconButtonStyle}><SaveIcon /></button>
+                  <button className="icon-btn" onClick={() => setEditingColId(null)}>X</button>
+                </div>
+              ) : (
+	                  <div className="lynvo-column-header" draggable style={{ cursor: "grab" }} onDragStart={(e) => { if ((e.target as HTMLElement).closest("button, input, select, a")) { e.preventDefault(); return; } handleColumnDragStart(e, col.id); }} onDragEnd={handleColumnDragEnd}>
+	                    <h3 className="lynvo-column-title">
+	                      <span>{col.title}</span>
+	                      <span className="lynvo-count">{columnTasks.length}</span>
+	                    </h3>
+	                    <div style={{ display: "flex", gap: "5px", alignItems: "center" }}>
+                    <button type="button" className="icon-btn" onClick={() => openAddTaskForm(col.id)} title={t("Add task")} aria-label={t("Add task")} style={iconButtonStyle}><PlusIcon /></button>
+                    <button type="button" className="icon-btn" onClick={() => vscode.postMessage({ command: "clearColumnTasks", colId: col.id })} title={t("Remove all tasks")} aria-label={t("Remove all tasks")} style={iconButtonStyle}><BroomIcon /></button>
+                    <button type="button" className="icon-btn" onClick={cycleTaskView} title={t("Switch task view (currently {0})", taskView === "collapsed" ? t("Collapsed view") : taskView === "full" ? t("Full view") : t("Normal view"))} aria-label={t("Switch task view")} style={iconButtonStyle}><EyeIcon /></button>
+                    <span aria-hidden="true" style={{ width: "1px", height: "18px", margin: "0 3px", backgroundColor: "var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))" }} />
+                    <button className="icon-btn" onClick={() => startEditingColumn(col)} title={t("Edit")} aria-label={t("Edit")} style={iconButtonStyle}><Decoration><EditIcon /></Decoration></button>
+                    <button className="icon-btn delete" onClick={() => vscode.postMessage({ command: "deleteColumn", colId: col.id })} title={t("Delete")} aria-label={t("Delete")} style={{ ...iconButtonStyle, color: "var(--vscode-errorForeground)" }}><DeleteIcon /></button>
+                  </div>
+                </div>
+              )}
+
+              {isCompletionColumn(col.title) && lingeringRefs > 0 && (
+                <div
+                  style={{
+                    marginBottom: "12px",
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    border: "1px dashed var(--vscode-charts-yellow)",
+                    background: "var(--vscode-inputValidation-warningBackground, transparent)",
+                    fontSize: "11px",
+                    color: "var(--vscode-foreground)",
+                  }}
+                >
+                  <div style={{ marginBottom: "6px" }}>
+                    {t("{0} task(s) in this column still link to a TODO in your code.", lingeringRefs)}
+                  </div>
+                  <button
+                    onClick={() =>
+                      vscode.postMessage({
+                        command: "removeCodeRefsForColumn",
+                        colId: col.id,
+                      })
+                    }
+                    title={t("Remove the whole TODO comment from your source files and unlink these tasks. The tasks stay on the board.")}
+                    style={{
+                      width: "100%",
+                      padding: "5px",
+                      cursor: "pointer",
+                      border: "1px solid var(--vscode-charts-yellow)",
+                      background: "transparent",
+                      color: "var(--vscode-foreground)",
+                      borderRadius: "4px",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {t("Remove TODO comments?")}
+                  </button>
+                </div>
+              )}
+
+              {columnTasks.map(renderTaskCard)}
+
+              {addingTaskColId === col.id && renderAddTaskForm()}
+            </div>
+          );
+        })}
+
+        {isAddingColumn && (
+          <div style={{ flex: "0 0 240px", display: "flex", justifyContent: "center", alignItems: "flex-start" }}>
+            <div ref={createColumnFormRef} style={{ width: "100%", backgroundColor: "var(--vscode-editor-inactiveSelectionBackground)", padding: "12px", borderRadius: "8px" }}>
+              <div style={{ display: "flex", gap: "10px", marginBottom: "10px" }}>
+                <input type="color" value={newColColor} onChange={(e) => setNewColColor(e.target.value)} />
+                <input autoFocus placeholder={t("Column Name")} value={newColTitle} onChange={(e) => setNewColTitle(e.target.value)} style={{ flex: 1, padding: "4px", minWidth: 0 }} />
+              </div>
+              <div style={{ display: "flex", gap: "5px" }}>
+                <button onClick={() => setIsAddingColumn(false)} style={{ flex: 1 }}>{t("Cancel")}</button>
+                <button onClick={submitNewColumn} style={{ flex: 1, backgroundColor: "var(--vscode-button-background)", color: "white", border: "none" }}>{t("Create")}</button>
+              </div>
+            </div>
+          </div>
+        )}
+        </div>
+      </div>
+    );
+  };
+
   const renderTableView = () => {
     if (!boardData) {return null;}
+
+    // Resolve an identity id to a "displayName@sourceId" label (or the raw id if dangling).
+    // Declared before the sort comparator below: the sort runs at render time, so
+    // a `const` declared later would still be in the temporal dead zone and crash the panel.
+    const identityLabel = (id?: string): string => {
+      if (!id) {return "";}
+      const identity = boardData.identities?.[id];
+      return identity ? `${identity.displayName}@${identity.sourceId}` : `† ${id}`;
+    };
 
     // Sortable columns: alphabetical for names, rank order for priority,
     // numeric for checklist/relation counts, timestamps for due/updated.
@@ -5798,6 +5988,13 @@ export const App: React.FC = () => {
           break;
         case "checklist":
           result = getChecklistProgress(a).total - getChecklistProgress(b).total;
+          break;
+        case "assignee":
+          // Unassigned tasks always sort to the end; the rest by their identity label (displayName@sourceId).
+          {const aAssigned = a.assigneeId !== undefined;
+          const bAssigned = b.assigneeId !== undefined;
+          if (aAssigned !== bAssigned) {return aAssigned ? -1 : 1;}
+          result = identityLabel(a.assigneeId).localeCompare(identityLabel(b.assigneeId));}
           break;
         case "relations":
           result = getRelationCount(a) - getRelationCount(b);
@@ -5827,6 +6024,18 @@ export const App: React.FC = () => {
       .filter((task) => statusFilter === "" || task.status === statusFilter)
       .sort(compareTableTasks);
 
+    // Jump to a task's row (from a derived relation link) : smooth-scroll to it and flash it.
+    // The target must be visible - a row filtered out of the table has nothing to scroll to.
+    // This is a convenience feature for the tasks with read-only edge relations (e.g. `blocks`).
+    const jumpToTaskRow = (taskId: string) => {
+      const row = document.getElementById(`lynvo-table-row-${taskId}`);
+      if (!row) {return;}
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTableFlashTaskId(taskId);
+      if (tableFlashTimeoutRef.current) {window.clearTimeout(tableFlashTimeoutRef.current);}
+      tableFlashTimeoutRef.current = window.setTimeout(() => setTableFlashTaskId(null), 1600);
+    };
+
     // Shared cell style for the "Add Task" row: the inputs line up with the table columns.
     // The row is pinned to the bottom of the scroll container; sticky is applied per cell
     // (reliable across browsers, unlike on <tr>), and the opaque background keeps data rows
@@ -5840,164 +6049,494 @@ export const App: React.FC = () => {
       borderTop: "1px solid var(--vscode-widget-border)",
     };
 
+    // Grouped parameters for the Table column widths, shared by the header,
+    // the data rows, and the pinned add-task row so that every column lines up.
+    // Tweak a column's size here and it applies to all three at once.
+    const colWidths: Record<string, string> = {
+      task: "180px",
+      incode: "16px",
+      status: "112px",
+      priority: "108px",
+      due: "128px",
+      assignee: "128px",
+      checklist: "192px",
+      relations: "216px",
+      updated: "72px",
+      actions: "16px",
+    };
+
+    // The Active identity should be listed first in the Assignee dropdown, for convenience.
+    const identityList = boardData.identities ? Object.values(boardData.identities) : [];
+    const sortedIdentities = activeIdentityId
+      ? [
+          ...identityList.filter((identity) => identity.id === activeIdentityId),
+          ...identityList.filter((identity) => identity.id !== activeIdentityId),
+        ]
+      : identityList;
+
+    // Relation types the user can set.
+    // "blocks" is offered too: it is the reciprocal of "blocked-by" for the same pair
+    // (canonicalized on creation, and stored on the target task as "blocked-by").
+    const relationTypeOptions: LynvoTaskRelationType[] = ["blocked-by", "blocks", "related", "duplicates"];
+
+    // Title / Description in-place editing: Enter commits via editTask; the other fields
+    // are sent unchanged so that only the title/description change.
+    const startTextEdit = (task: LynvoTask) =>
+      setTableTextEdit({ taskId: task.id, title: task.title, description: task.description || "" });
+    const commitTextEdit = () => {
+      if (!tableTextEdit) {return;}
+      const title = tableTextEdit.title.trim();
+      const task = boardData.tasks[tableTextEdit.taskId];
+      if (!title || !task) {setTableTextEdit(null);return;}
+      vscode.postMessage({
+        command: "editTask",
+        taskId: task.id,
+        title,
+        description: tableTextEdit.description,
+        labelIds: task.labelIds || [],
+        priority: task.priority,
+        dueDate: task.dueDate,
+      });
+      setTableTextEdit(null);
+    };
+
+    // Relation editing updates the stored edge in place (updateTaskRelation);
+    // derived edges are read-only - there is no stored edge to update on this task.
+    type RelationView = ReturnType<typeof fullRelationsForTask>[number];
+    const updateRelationType = (taskId: string, relation: RelationView, newType: LynvoTaskRelationType) => {
+      if (newType === relation.type) {return;}
+      if (newType === "blocks") {
+        // "blocks" is the reciprocal of "blocked-by" : for the same pair it is the same stored edge.
+        if (relation.type === "blocked-by") {return;}
+        // Otherwise the stored edge moves to the target task, so it cannot be updated in place :
+        // delete the stored edge, then create the "blocks" edge (canonicalized on the target).
+        vscode.postMessage({ command: "deleteTaskRelation", ownerId: relation.ownerId, relationId: relation.relationId });
+        vscode.postMessage({ command: "addTaskRelation", taskId, targetTaskId: relation.targetTaskId, relationType: "blocks" });
+        return;
+      }
+      vscode.postMessage({ command: "updateTaskRelation", ownerId: relation.ownerId, taskId, relationId: relation.relationId, newType });
+    };
+    const updateRelationTarget = (taskId: string, relation: RelationView, newTargetId: string) => {
+      if (!newTargetId || newTargetId === relation.targetTaskId) {return;}
+      vscode.postMessage({ command: "updateTaskRelation", ownerId: relation.ownerId, taskId, relationId: relation.relationId, newTargetTaskId: newTargetId });
+    };
+    const addNewRelation = (taskId: string, type: LynvoTaskRelationType, targetTaskId: string) => {
+      if (!targetTaskId || targetTaskId === taskId) {return;}
+      vscode.postMessage({ command: "addTaskRelation", taskId, targetTaskId, relationType: type });
+      setTableNewRelation(null);
+    };
+
+    // Column visibility toggles (the Title column is always visible).
+    // The Title, In-code and Delete columns are essential and have no toggle.
+    const tableColumnToggles: Array<{ key: string; label: string }> = [
+      { key: "status", label: t("Status") },
+      { key: "priority", label: t("Priority") },
+      { key: "due", label: t("Due") },
+      { key: "assignee", label: t("Assignee") },
+      { key: "checklist", label: t("Checklist") },
+      { key: "relations", label: t("Relations") },
+      { key: "updated", label: t("Updated") },
+    ];
+    const isColumnHidden = (key: string) => tableHiddenColumns.includes(key);
+    const toggleColumnVisibility = (key: string) =>
+      setTableHiddenColumns((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+
+    // Small icon-button style used for the per-row inline controls.
+    // The fixed width overrides the 26px .icon-btn box so the inline rows stay compact,
+    // and keeps every inline button (×, +, pen, trash...) the same width, so they line up.
+    // No inline color on purpose : the `.icon-btn.delete:hover` CSS rule must be able to
+    // recolor the `×` buttons on hover (inline styles would override the :hover rule).
+    const inlineBtn: React.CSSProperties = {
+      border: "none",
+      background: "transparent",
+      padding: "0 2px",
+      cursor: "pointer",
+      fontSize: "13px",
+      lineHeight: 1,
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      flex: "0 0 auto",
+      width: "18px",
+      minWidth: 0,
+      minHeight: 0,
+    };
+
     return (
-      <div style={{ height: "100%", minHeight: 0, overflow: "auto", border: "1px solid var(--vscode-widget-border)", borderRadius: "8px" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "980px" }}>
-              <thead style={{ position: "sticky", top: 0, backgroundColor: "var(--vscode-editor-background)", zIndex: 2 }}>
-                <tr>
-                  {([
-                    { key: "task", label: t("Task") },
-                    { key: "status", label: t("Status") },
-                    { key: "priority", label: t("Priority") },
-                    { key: "due", label: t("Due") },
-                    { key: "checklist", label: t("Checklist") },
-                    { key: "relations", label: t("Relations") },
-                    { key: "updated", label: t("Updated") },
-                  ] as { key: TableSortKey; label: string }[]).map((header) => {
-                    const active = tableSortKey === header.key;
-                    return (
-                      <th
-                        key={header.key}
-                        style={{
-                          textAlign: "left",
-                          padding: "10px",
-                          borderBottom: "1px solid var(--vscode-widget-border)",
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleTableSort(header.key)}
-                          style={{
-                            padding: 0,
-                            border: "none",
-                            background: "transparent",
-                            cursor: "pointer",
-                            textAlign: "left",
-                            fontSize: "11px",
-                            fontWeight: active ? 700 : 600,
-                            color: active ? "var(--vscode-foreground)" : "var(--vscode-descriptionForeground)",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {header.label}
-                          {active && <span aria-hidden="true" style={{ marginLeft: "4px" }}>{tableSortDir === "asc" ? "▲" : "▼"}</span>}
-                        </button>
-                      </th>
-                    );
-                  })}
-                </tr>
-              </thead>
-              <tbody>
-                {sortedTableTasks.map((task) => {
-                  const checklistProgress = getChecklistProgress(task);
-                  return (
-                    <tr key={task.id} style={{ borderBottom: "1px solid var(--vscode-widget-border)" }}>
-                      <td style={{ padding: "10px", verticalAlign: "top" }}>
-                        <button
-                          onClick={() => {
-                            setActiveView("board");
-                            startEditingTask(task);
-                          }}
-                          title={t("Opens this task in the Board panel.")}
-                          style={{
-                            padding: 0,
-                            border: "none",
-                            background: "transparent",
-                            color: "var(--vscode-textLink-foreground)",
-                            cursor: "pointer",
-                            textAlign: "left",
-                            fontWeight: 700,
-                          }}
-                        >
-                          {task.title}
-                        </button>
-                        <div style={{ fontSize: "11px", color: "var(--vscode-descriptionForeground)", marginTop: "4px", maxWidth: "360px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {task.description || t("No description")}
+      <div style={{ ...panelsUniformBackgroundShape, height: "100%", minHeight: 0, display: "flex", flexDirection: "column", gap: "10px" }}>
+        <div className="lynvo-actions">
+          <div className="lynvo-filters">
+            <FilterSearch value={searchTerm} onChange={setSearchTerm} />
+            <FilterLabels value={activeFilterLabel} onChange={setActiveFilterLabel} labels={Object.values(boardData.labels ?? {})} />
+            <FilterPriorities value={activePriorityFilter} onChange={setActivePriorityFilter} />
+            <FilterStatuses value={statusFilter} onChange={setStatusFilter} columns={sortedColumns} />
+            <FilterReset onReset={resetFilters} disabled={!isFiltering} />
+          </div>
+          {/* Column visibility toggles: at the right of the Filters; wrap under them when the window shrinks. */}
+          <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", alignItems: "center" }}>
+            {tableColumnToggles.map((col) => {
+              const visible = !isColumnHidden(col.key);
+              return (
+                <button
+                  key={col.key}
+                  type="button"
+                  onClick={() => toggleColumnVisibility(col.key)}
+                  title={col.label}
+                  aria-label={col.label}
+                  aria-pressed={visible}
+                  style={{ border: "1px solid var(--vscode-widget-border)", background: visible ? "var(--vscode-button-background)" : "transparent", color: visible ? "var(--vscode-button-foreground)" : "var(--vscode-descriptionForeground)", padding: "3px 6px", cursor: "pointer", fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "3px", whiteSpace: "nowrap" }}
+                >
+                  {col.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div style={{ flex: "1 1 0px", minHeight: 0, overflow: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "1240px" }}>
+          <thead style={{ position: "sticky", top: 0, backgroundColor: "var(--vscode-editor-background)", zIndex: 2 }}>
+            <tr>
+              {([
+                { key: "task", label: t("Task") },
+                { key: "incode", label: "", sortable: false },
+                { key: "status", label: t("Status") },
+                { key: "priority", label: t("Priority") },
+                { key: "due", label: t("Due") },
+                { key: "assignee", label: t("Assignee") },
+                { key: "checklist", label: t("Checklist") },
+                { key: "relations", label: t("Relations") },
+                { key: "updated", label: t("Updated") },
+              ] as { key: string; label: string; sortable?: boolean }[]).map((header) => {
+                const active = header.sortable !== false && tableSortKey === header.key;
+                return (
+                  <th
+                    key={header.key}
+                    style={{
+                      textAlign: "left",
+                      padding: "10px",
+                      width: colWidths[header.key],
+                      maxWidth: colWidths[header.key],
+                      borderBottom: "1px solid var(--vscode-widget-border)",
+                      display: isColumnHidden(header.key) ? "none" : undefined,
+                    }}
+                  >
+                    {header.sortable !== false ? (
+                    <button
+                      type="button"
+                      onClick={() => handleTableSort(header.key as TableSortKey)}
+                      style={{
+                        padding: 0,
+                        border: "none",
+                        background: "transparent",
+                        cursor: "pointer",
+                        textAlign: "left",
+                        fontSize: "11px",
+                        fontWeight: active ? 700 : 600,
+                        color: active ? "var(--vscode-foreground)" : "var(--vscode-descriptionForeground)",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {header.label}
+                      {active && <span aria-hidden="true" style={{ marginLeft: "4px" }}>{tableSortDir === "asc" ? "▲" : "▼"}</span>}
+                    </button>
+                    ) : (
+                      /* Non-sortable headers (e.g. In-code) : plain label, styled like an inactive sort button. */
+                      <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--vscode-descriptionForeground)", whiteSpace: "nowrap" }}>{header.label}</span>
+                    )}
+                  </th>
+                );
+              })}
+              <th style={{ width: colWidths.actions, padding: "10px", borderBottom: "1px solid var(--vscode-widget-border)", display: isColumnHidden("actions") ? "none" : undefined }} aria-label={t("Delete")} />
+            </tr>
+          </thead>
+          <tbody>
+            {sortedTableTasks.map((task) => {
+              const taskChecklist = task.checklist || [];
+              const taskRelations = fullRelationsForTask(boardData, task.id);
+              return (
+                <tr id={`lynvo-table-row-${task.id}`} key={task.id} style={{ borderBottom: "1px solid var(--vscode-widget-border)", height: "86px", backgroundColor: tableFlashTaskId === task.id ? "var(--vscode-editor-hoverBackground, #2a2a2a)" : undefined }}>
+                  {/* Task: title + description, with a Pen to edit both inline (Pen -> x to cancel, Enter saves). */}
+                  <td style={{ padding: "16px 10px", verticalAlign: "top", width: colWidths.task, maxWidth: colWidths.task }}>
+                    {tableTextEdit && tableTextEdit.taskId === task.id ? (
+                      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                        <div style={{ display: "flex", gap: "4px", alignItems: "flex-start" }}>
+                          <input
+                            value={tableTextEdit.title}
+                            onChange={(e) => setTableTextEdit({ ...tableTextEdit, title: e.target.value })}
+                            onKeyDown={(e) => { if (e.key === "Enter") { commitTextEdit(); } }}
+                            style={{ flex: 1, minWidth: 0, padding: "4px" }}
+                            aria-label={t("Task title")}
+                          />
+                          <button type="button" className="icon-btn" onClick={() => setTableTextEdit(null)} title={t("Cancel")} aria-label={t("Cancel")} style={inlineBtn}><CrossIcon /></button>
                         </div>
-                      </td>
-                      <td style={{ padding: "10px", verticalAlign: "top" }}>
-                        <select
-                          value={task.status}
-                          onChange={(e) =>
-                            vscode.postMessage({
-                              command: "updateTaskStatus",
-                              taskId: task.id,
-                              newStatus: e.target.value,
-                            })
-                          }
-                          style={{ padding: "5px", width: "150px" }}
-                        >
-                          {sortedColumns.map((column) => (
-                            <option key={column.id} value={column.id}>
-                              {column.title}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td style={{ padding: "10px", verticalAlign: "top", color: priorityColors[task.priority], fontSize: "12px", fontWeight: 700 }}>
-                        {t(task.priority).toUpperCase()}
-                      </td>
-                      <td style={{ padding: "10px", verticalAlign: "top", fontSize: "12px", color: task.dueDate && task.dueDate < Date.now() ? "#f85149" : "var(--vscode-foreground)" }}>
-                        {task.dueDate ? formatDateString(task.dueDate, dateFormat) : "—"}
-                      </td>
-                      <td style={{ padding: "10px", verticalAlign: "top", fontSize: "12px" }}>
-                        {checklistProgress.total
-                          ? `${checklistProgress.done}/${checklistProgress.total}`
-                          : "—"}
-                      </td>
-                      <td style={{ padding: "10px", verticalAlign: "top", fontSize: "12px" }}>
-                        {getRelationCount(task) || "—"}
-                      </td>
-                      <td style={{ padding: "10px", verticalAlign: "top", fontSize: "11px", color: "var(--vscode-descriptionForeground)" }}>
-                        {formatDateTime(task.updatedAt, dateFormat)}
-                      </td>
-                    </tr>
-                  );
-                })}
-                {sortedTableTasks.length === 0 && (
-                  <tr>
-                    <td colSpan={7} style={{ padding: "24px", color: "var(--vscode-descriptionForeground)", textAlign: "center" }}>
-                      {t("No tasks match the current filters.")}
-                    </td>
-                  </tr>
-                )}
-                {/* Creation row - pinned to the bottom of the table, always accessible. */}
-                <tr>
-                  <td style={addRowCellStyle}>
-                    <input
-                      placeholder={t("Task title...")}
-                      value={quickTaskTitle}
-                      onChange={(e) => setQuickTaskTitle(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") {submitQuickTask();} }}
-                      style={{ width: "100%", padding: "5px" }}
-                      aria-label={t("Task title...")}
-                    />
+                        <textarea
+                          value={tableTextEdit.description}
+                          onChange={(e) => setTableTextEdit({ ...tableTextEdit, description: e.target.value })}
+                          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); commitTextEdit(); } }}
+                          rows={2}
+                          style={{ flex: 1, minWidth: 0, padding: "4px", resize: "vertical" }}
+                          aria-label={t("Description")}
+                        />
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", gap: "4px", alignItems: "flex-start" }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div title={task.title} style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{task.title}</div>
+                          <div style={{ fontSize: "11px", color: "var(--vscode-descriptionForeground)", marginTop: "4px", maxHeight: "45px", overflowY: "auto" }}>{task.description || <em>{t("NA")}</em>}</div>
+                        </div>
+                        <button type="button" className="icon-btn" onClick={() => startTextEdit(task)} title={t("Edit")} aria-label={t("Edit")} style={inlineBtn}><EditIcon /></button>
+                      </div>
+                    )}
                   </td>
-                  <td style={addRowCellStyle}>
-                    <select value={quickTaskStatus || sortedColumns[0]?.id || ""} onChange={(e) => setQuickTaskStatus(e.target.value)} style={{ padding: "5px", width: "150px" }} aria-label={t("Status")}>
-                      {sortedColumns.map((col) => (
-                        <option key={col.id} value={col.id}>{col.title}</option>
+                  {/* In-code link. */}
+                  <td style={{ padding: "2px", verticalAlign: "top", textAlign: "center", width: colWidths.incode, display: isColumnHidden("incode") ? "none" : undefined }}>
+                    {task.codeReference && (
+                      <button type="button" className="icon-btn" 
+                          onClick={() => vscode.postMessage({
+                                        command: "openCode",
+                                        filePath: task.codeReference!.filePath,
+                                        ...(task.codeReference!.todoId ?
+                                          { todoId: task.codeReference!.todoId }
+                                          : { lineStart: task.codeReference!.lineStart, lineEnd: task.codeReference!.lineEnd })
+                                      })}
+                          title={t("Open in editor")}
+                          aria-label={t("Open in editor")}
+                          style={{...inlineBtn, paddingTop: "15px"}}>
+                        <LinkIcon />
+                      </button>
+                    )}
+                  </td>
+                  {/* Status dropdown. */}
+                  <td style={{ padding: "10px", verticalAlign: "top", width: colWidths.status, display: isColumnHidden("status") ? "none" : undefined }}>
+                    <select
+                      value={task.status}
+                      onChange={(e) => vscode.postMessage({ command: "updateTaskStatus", taskId: task.id, newStatus: e.target.value })}
+                      style={{ padding: "5px", width: "100%" }}
+                      aria-label={t("Status")}
+                    >
+                      {sortedColumns.map((column) => (
+                        <option key={column.id} value={column.id}>{column.title}</option>
                       ))}
                     </select>
                   </td>
-                  <td style={addRowCellStyle}>
-                    <select value={quickTaskPriority} onChange={(e) => setQuickTaskPriority(e.target.value as Priority)} style={{ padding: "5px" }} aria-label={t("Priority")}>
+                  {/* Priority dropdown. */}
+                  <td style={{ padding: "10px", verticalAlign: "top", width: colWidths.priority, display: isColumnHidden("priority") ? "none" : undefined }}>
+                    <select
+                      value={task.priority}
+                      onChange={(e) => vscode.postMessage({ command: "setTaskPriority", taskId: task.id, priority: e.target.value as Priority })}
+                      style={{ padding: "5px", width: "100%", color: priorityColors[task.priority], fontWeight: 700 }}
+                      aria-label={t("Priority")}
+                    >
                       {PRIORITY_NAMES_ORDERED.map((p) => (
                         <option key={p} value={p}>{t(p)}</option>
                       ))}
                     </select>
                   </td>
-                  <td style={addRowCellStyle}>
-                    <input type="date" value={quickTaskDueDate} onChange={(e) => setQuickTaskDueDate(e.target.value)} style={{ padding: "5px" }} aria-label={t("Due")} />
+                  {/* Due date: click to open a date picker. */}
+                  <td style={{ padding: "10px", verticalAlign: "top", width: colWidths.due, maxWidth: colWidths.due, display: isColumnHidden("due") ? "none" : undefined }}>
+                    {tableDueEditTaskId === task.id ? (
+                      <input
+                        type="date"
+                        defaultValue={toDateInputValue(task.dueDate)}
+                        onBlur={(e) => { vscode.postMessage({ command: "setTaskDueDate", taskId: task.id, dueDate: fromDateInputValue(e.currentTarget.value) }); setTableDueEditTaskId(null); }}
+                        onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); } }}
+                        style={{ padding: "4px", width: "100%" }}
+                        aria-label={t("Due")}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setTableDueEditTaskId(task.id)}
+                        title={t("Due")}
+                        aria-label={t("Due")}
+                        // maxWidth + overflow keep the content shrinkable so that the column can actually
+                        // reach colWidths.due (the date text clips instead of stretching the cell).
+                        style={{ border: "none", background: "transparent", padding: "2px", cursor: "pointer", color: task.dueDate && task.dueDate < Date.now() ? "#f85149" : "var(--vscode-foreground)", fontSize: "12px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", maxWidth: "100%", overflow: "hidden" }}
+                      >
+                        <CalendarIcon />
+                        {task.dueDate ? formatDateString(task.dueDate, dateFormat) : <em>{t("NA")}</em>}
+                      </button>
+                    )}
                   </td>
-                  <td style={addRowCellStyle}></td>
-                  <td style={addRowCellStyle}></td>
-                  <td style={{ ...addRowCellStyle, textAlign: "right" }}>
-                    <button type="button" className="icon-btn" style={iconButtonStyle} onClick={submitQuickTask} disabled={!quickTaskTitle.trim()} title={t("Add task")} aria-label={t("Add task")}><PlusIcon /></button>
+                  {/* Assignee dropdown: the active identity is offered first. */}
+                  <td style={{ padding: "10px", verticalAlign: "top", width: colWidths.assignee, display: isColumnHidden("assignee") ? "none" : undefined }}>
+                    <select
+                      value={task.assigneeId || ""}
+                      onChange={(e) => vscode.postMessage({ command: "assignTask", taskId: task.id, identityId: e.target.value || undefined })}
+                      style={{ padding: "5px", width: "100%", fontSize: "12px" }}
+                      aria-label={t("Assignee")}
+                      title={identityLabel(task.assigneeId) || ""}
+                    >
+                      <option value="">{t("Unassigned")}</option>
+                      {sortedIdentities.map((identity) => (
+                        <option key={identity.id} value={identity.id}>{identityLabel(identity.id)}</option>
+                      ))}
+                    </select>
+                  </td>
+                  {/* Checklist: checkable rows + inline add. */}
+                  <td style={{ padding: "10px", verticalAlign: "top", width: colWidths.checklist, maxWidth: colWidths.checklist, display: isColumnHidden("checklist") ? "none" : undefined }}>
+                    <div style={{ maxHeight: "56px", overflowY: "auto" }}>
+                      {taskChecklist.map((item) => (
+                        <div key={item.id} style={{ display: "flex", alignItems: "center", gap: "4px", paddingBottom: "2px", whiteSpace: "nowrap", fontSize: "11px", lineHeight: "1.2" }}>
+                          <input
+                            type="checkbox"
+                            checked={item.done}
+                            onChange={() => vscode.postMessage({ command: "updateChecklistItem", taskId: task.id, itemId: item.id, done: !item.done })}
+                            aria-label={t("Done")}
+                            style={{ margin: 0, flex: "0 0 auto" }}
+                          />
+                          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", color: item.done ? "var(--vscode-descriptionForeground)" : "inherit" }}>{item.text}</span>
+                          <button type="button" className="icon-btn delete" onClick={() => vscode.postMessage({ command: "deleteChecklistItem", taskId: task.id, itemId: item.id })} title={t("Delete")} aria-label={t("Delete")} style={inlineBtn}><span aria-hidden="true">×</span></button>
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "3px", marginTop: "4px" }}>
+                      <input
+                        value={tableNewChecklist && tableNewChecklist.taskId === task.id ? tableNewChecklist.text : ""}
+                        onChange={(e) => setTableNewChecklist({ taskId: task.id, text: e.target.value })}
+                        onKeyDown={(e) => { const text = (e.target as HTMLInputElement).value.trim(); if (e.key === "Enter" && text) { vscode.postMessage({ command: "addChecklistItem", taskId: task.id, text }); setTableNewChecklist(null); } }}
+                        placeholder={t("Add checklist item...")}
+                        style={{ flex: 1, minWidth: 0, padding: "3px", fontSize: "11px" }}
+                        aria-label={t("Add checklist item...")}
+                      />
+                      <button type="button" className="icon-btn" onClick={() => { const text = (tableNewChecklist && tableNewChecklist.taskId === task.id ? tableNewChecklist.text : "").trim(); if (text) { vscode.postMessage({ command: "addChecklistItem", taskId: task.id, text }); setTableNewChecklist(null); } }} title={t("Add")} aria-label={t("Add")} style={inlineBtn}><PlusIcon /></button>
+                    </div>
+                  </td>
+                  {/* Relations: type + target as direct dropdowns (in-place update) + delete; inline add below. */}
+                  <td style={{ padding: "14px", verticalAlign: "top", width: colWidths.relations, maxWidth: colWidths.relations, display: isColumnHidden("relations") ? "none" : undefined }}>
+                    <div style={{ maxHeight: "56px", overflowY: "auto" }}>
+                      {taskRelations.length === 0 ? (
+                        <span style={{ color: "var(--vscode-descriptionForeground)" }}><em>{t("NA")}</em></span>
+                      ) : (
+                        taskRelations.map((relation) => {
+                          const target = boardData.tasks[relation.targetTaskId];
+                          const otherTasks = Object.values(boardData.tasks).filter((candidate) => candidate.id !== task.id);
+                          return (
+                            <div key={relation.relationId} style={{ display: "flex", alignItems: "center", gap: "3px", whiteSpace: "nowrap", fontSize: "11px", marginBottom: "2px" }}>
+                              {relation.derived ? (
+                                /* Derived edges are read-only : render them as an anchor that jumps to the referenced task's row. */
+                                <span
+                                  className="lynvo-relation-anchor"
+                                  role="link"
+                                  tabIndex={0}
+                                  onClick={() => jumpToTaskRow(relation.targetTaskId)}
+                                  onKeyDown={(e) => { if (e.key === "Enter") { jumpToTaskRow(relation.targetTaskId); } }}
+                                  title={t("Go to task")}
+                                  style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", cursor: "pointer" }}
+                                >
+                                  <span style={{ color: "var(--vscode-descriptionForeground)" }}>{relationLabels[relation.type]}</span>{" "}
+                                  <span style={{ color: "var(--vscode-textLink-foreground, #3794ff)" }}>{target?.title || t("Missing task")}</span>
+                                </span>
+                              ) : (
+                                <>
+                                  <select value={relation.type} onChange={(e) => updateRelationType(task.id, relation, e.target.value as LynvoTaskRelationType)} style={{ padding: "2px", maxWidth: "76px", flex: "0 0 auto" }} aria-label={t("Relation type")}>
+                                    {/* "blocks" is the same canonical edge as a stored "blocked-by" for the same pair : not offerable on such an edge. */}
+                                    {(relation.type === "blocked-by" ? relationTypeOptions.filter((rt) => rt !== "blocks") : relationTypeOptions).map((rt) => (<option key={rt} value={rt}>{relationLabels[rt]}</option>))}
+                                  </select>
+                                  <select value={relation.targetTaskId} onChange={(e) => updateRelationTarget(task.id, relation, e.target.value)} style={{ padding: "2px", flex: 1, minWidth: 0 }} aria-label={t("Related task")}>
+                                    {otherTasks.map((other) => (<option key={other.id} value={other.id}>{other.title}</option>))}
+                                  </select>
+                                </>
+                              )}
+                              <button type="button" className="icon-btn delete" onClick={() => vscode.postMessage({ command: "deleteTaskRelation", ownerId: relation.ownerId, relationId: relation.relationId })} title={t("Delete")} aria-label={t("Delete")} style={inlineBtn}><span aria-hidden="true">×</span></button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "3px", marginTop: "4px" }}>
+                      <select
+                        value={tableNewRelation && tableNewRelation.taskId === task.id ? tableNewRelation.type : "related"}
+                        onChange={(e) => setTableNewRelation({ taskId: task.id, type: e.target.value as LynvoTaskRelationType, targetTaskId: tableNewRelation && tableNewRelation.taskId === task.id ? tableNewRelation.targetTaskId : "" })}
+                        style={{ padding: "2px", maxWidth: "76px", flex: "0 0 auto", fontSize: "11px" }}
+                        aria-label={t("Relation type")}
+                      >
+                        {relationTypeOptions.map((rt) => (<option key={rt} value={rt}>{relationLabels[rt]}</option>))}
+                      </select>
+                      <select
+                        value={tableNewRelation && tableNewRelation.taskId === task.id ? tableNewRelation.targetTaskId : ""}
+                        onChange={(e) => setTableNewRelation({ taskId: task.id, type: tableNewRelation && tableNewRelation.taskId === task.id ? tableNewRelation.type : "related", targetTaskId: e.target.value })}
+                        style={{ padding: "2px", flex: 1, minWidth: 0, fontSize: "11px" }}
+                        aria-label={t("Related task")}
+                      >
+                        <option value="">{t("Select task...")}</option>
+                        {/* A pair carries at most one stored edge : already-linked tasks (any relation, either direction) are not offerable. */}
+                        {Object.values(boardData.tasks).filter((candidate) => candidate.id !== task.id && !hasRelationBetween(boardData, task.id, candidate.id)).map((other) => (<option key={other.id} value={other.id}>{other.title}</option>))}
+                      </select>
+                      <button type="button" className="icon-btn" onClick={() => { const nr = tableNewRelation && tableNewRelation.taskId === task.id ? tableNewRelation : null; if (nr) { addNewRelation(task.id, nr.type, nr.targetTaskId); } }} title={t("Add")} aria-label={t("Add")} style={inlineBtn}><PlusIcon /></button>
+                    </div>
+                  </td>
+                  {/* Updated timestamp. */}
+                  <td style={{ width: colWidths.updated, maxWidth: colWidths.updated, padding: "14px 10px", verticalAlign: "top", fontSize: "11px", color: "var(--vscode-descriptionForeground)", display: isColumnHidden("updated") ? "none" : undefined }}>
+                    {formatDateTime(task.updatedAt, dateFormat)}
+                  </td>
+                  {/* Delete. */}
+                  <td style={{ padding: "10px", verticalAlign: "top", textAlign: "center", width: colWidths.actions, display: isColumnHidden("actions") ? "none" : undefined }}>
+                    <button type="button" className="icon-btn delete" onClick={() => vscode.postMessage({ command: "deleteTask", taskId: task.id })} title={t("Delete")} aria-label={t("Delete")} style={{ ...inlineBtn, color: "var(--vscode-errorForeground)" }}><DeleteIcon /></button>
                   </td>
                 </tr>
-              </tbody>
-            </table>
+              );
+            })}
+            {sortedTableTasks.length === 0 && (
+              <tr>
+                <td colSpan={10 - tableHiddenColumns.length} style={{ padding: "24px", color: "var(--vscode-descriptionForeground)", textAlign: "center" }}>
+                  {t("No tasks match the current filters.")}
+                </td>
+              </tr>
+            )}
+            {/* Creation row - pinned to the bottom of the table, always accessible. */}
+            {/* The Add Task row reuses the same colWidths as the data rows so every input lines up. */}
+            <tr>
+              <td style={{ ...addRowCellStyle, width: colWidths.task }}>
+                <input
+                  placeholder={t("Task title...")}
+                  value={quickTaskTitle}
+                  onChange={(e) => setQuickTaskTitle(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") {submitQuickTask();} }}
+                  style={{ width: "100%", padding: "5px" }}
+                  aria-label={t("Task title...")}
+                />
+              </td>
+              <td style={{ ...addRowCellStyle, width: colWidths.incode, display: isColumnHidden("incode") ? "none" : undefined }}></td>
+              <td style={{ ...addRowCellStyle, width: colWidths.status, display: isColumnHidden("status") ? "none" : undefined }}>
+                <select value={quickTaskStatus || sortedColumns[0]?.id || ""} onChange={(e) => setQuickTaskStatus(e.target.value)} style={{ padding: "5px", width: "100%" }} aria-label={t("Status")}>
+                  {sortedColumns.map((col) => (
+                    <option key={col.id} value={col.id}>{col.title}</option>
+                  ))}
+                </select>
+              </td>
+              <td style={{ ...addRowCellStyle, width: colWidths.priority, display: isColumnHidden("priority") ? "none" : undefined }}>
+                <select value={quickTaskPriority} onChange={(e) => setQuickTaskPriority(e.target.value as Priority)} style={{ padding: "5px", width: "100%" }} aria-label={t("Priority")}>
+                  {PRIORITY_NAMES_ORDERED.map((p) => (
+                    <option key={p} value={p}>{t(p)}</option>
+                  ))}
+                </select>
+              </td>
+              <td style={{ ...addRowCellStyle, width: colWidths.due, maxWidth: colWidths.due, display: isColumnHidden("due") ? "none" : undefined }}>
+                <input
+                  type="date"
+                  value={quickTaskDueDate}
+                  onChange={(e) => setQuickTaskDueDate(e.target.value)}
+                  style={{ padding: "5px", width: "100%" }}
+                  aria-label={t("Due")}
+                />
+              </td>
+              <td style={{ ...addRowCellStyle, width: colWidths.assignee, display: isColumnHidden("assignee") ? "none" : undefined }}>
+                <select value={quickTaskAssignee} onChange={(e) => setQuickTaskAssignee(e.target.value)} style={{ padding: "5px", width: "100%", fontSize: "12px" }} aria-label={t("Assignee")}>
+                  <option value="">{t("Unassigned")}</option>
+                  {sortedIdentities.map((identity) => (<option key={identity.id} value={identity.id}>{identityLabel(identity.id)}</option>))}
+                </select>
+              </td>
+              <td style={{ ...addRowCellStyle, width: colWidths.checklist, display: isColumnHidden("checklist") ? "none" : undefined }}></td>
+              <td style={{ ...addRowCellStyle, width: colWidths.relations, display: isColumnHidden("relations") ? "none" : undefined }}></td>
+              <td style={{ ...addRowCellStyle, width: colWidths.updated, display: isColumnHidden("updated") ? "none" : undefined }}></td>
+              <td style={{ ...addRowCellStyle, width: colWidths.actions, textAlign: "center", display: isColumnHidden("actions") ? "none" : undefined }}>
+                <button type="button" className="icon-btn" style={iconButtonStyle} onClick={submitQuickTask} disabled={!quickTaskTitle.trim()} title={t("Add task")} aria-label={t("Add task")}><PlusIcon /></button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        </div>
       </div>
     );
   };
@@ -6012,9 +6551,9 @@ export const App: React.FC = () => {
     };
 
 	    return (
-	      <div style={{ flex: 1, overflowY: "auto", border: "1px solid var(--vscode-widget-border)", borderRadius: "8px", backgroundColor: "var(--vscode-editor-background)" }}>
+	      <div style={{ ...panelsUniformBackgroundShape, flex: 1, overflowY: "auto", border: "1px solid var(--vscode-widget-border)" }} >
 	        {activityItems.length > 0 && (
-	          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", padding: "10px", borderBottom: "1px solid var(--vscode-widget-border)", position: "sticky", top: 0, backgroundColor: "var(--vscode-editor-background)", zIndex: 1 }}>
+	          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", padding: "13px 9px", borderBottom: "1px solid var(--vscode-widget-border)", position: "sticky", top: 0, backgroundColor: "var(--vscode-editor-background)", zIndex: 1 }}>
 	            <select
 	              value={activityTypeFilter}
 	              onChange={(e) => setActivityTypeFilter(e.target.value)}
@@ -6118,7 +6657,7 @@ export const App: React.FC = () => {
   };
 
   const renderConflictsView = () => (
-    <div style={{ flex: 1, overflowY: "auto", border: "1px solid var(--vscode-widget-border)", borderRadius: "8px", backgroundColor: "var(--vscode-editor-background)" }}>
+    <div style={{ ...panelsUniformBackgroundShape, flex: 1, overflowY: "auto", border: "1px solid var(--vscode-widget-border)" }}>
       {unresolvedConflicts.length === 0 ? (
         <div style={{ padding: "28px", textAlign: "center", color: "var(--vscode-descriptionForeground)" }}>
           {t("No unresolved conflicts.")}
@@ -6285,217 +6824,9 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        {(currentView === "board" || currentView === "table") && (
-        <div className="lynvo-actions">
-          <div className="lynvo-filters">
-            <div style={{ position: "relative" }}>
-              <input
-                className="lynvo-search"
-                placeholder={t("Search tasks...")}
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                style={{ paddingRight: searchTerm.length > 0 ? "26px" : undefined }}
-                aria-label={t("Search tasks")}
-              />
-              {searchTerm.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSearchTerm("")}
-                  title={t("Clear search")}
-                  aria-label={t("Clear search")}
-                  style={{
-                    position: "absolute",
-                    right: "4px",
-                    top: "50%",
-                    transform: "translateY(-50%)",
-                    border: "none",
-                    background: "transparent",
-                    padding: "2px 4px",
-                    margin: 0,
-                    cursor: "pointer",
-                    color: "var(--vscode-descriptionForeground)",
-                    fontSize: "14px",
-                    lineHeight: 1,
-                    display: "inline-flex",
-                    alignItems: "center",
-                  }}
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
-              )}
-            </div>
-            <select value={activeFilterLabel} onChange={(e) => setActiveFilterLabel(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All labels")}</option>
-              {boardData?.labels &&
-                Object.values(boardData.labels).map((label) => (
-                  <option key={label.id} value={label.id}>
-                    {label.name}
-                  </option>
-                ))}
-              <option value={MY_SKILLS_FILTER}>{t("My Skills")}</option>
-              <option value={NO_LABELS_FILTER}>{t("None")}</option>
-            </select>
-            <select value={activePriorityFilter} onChange={(e) => setActivePriorityFilter(e.target.value)} style={{ padding: "6px" }}>
-              <option value="">{t("All priorities")}</option>
-              {PRIORITY_NAMES_ORDERED.map((p) => (
-                <option key={p} value={p}>{t(p)}</option>
-              ))}
-            </select>
-            {currentView === "table" && (
-              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px" }}>
-                <option value="">{t("All statuses")}</option>
-                {sortedColumns.map((col) => (
-                  <option key={col.id} value={col.id}>{col.title}</option>
-                ))}
-              </select>
-            )}
-            <button type="button" className="icon-btn" style={iconButtonStyle} onClick={resetFilters} disabled={!isFiltering} title={t("Reset filters")} aria-label={t("Reset filters")}><CrossIcon /></button>
-          </div>
-          {currentView === "board" && (
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setIsAddingColumn((v) => !v)}
-              title={t("Add column")}
-              aria-label={t("Add column")}
-              style={{
-                ...iconButtonStyle,
-                width: "32px",
-                height: "32px",
-                ...(isAddingColumn
-                  ? { background: "var(--vscode-button-background)", color: "var(--vscode-button-foreground)" }
-                  : {}),
-              }}
-            >
-              <AddColumnIcon />
-            </button>
-          )}
-        </div>
-        )}
       </div>
 
-      {boardData && currentView === "board" && (
-        <div className="lynvo-board">
-          {sortedColumns.map((col) => {
-            const columnTasks = getTasksByStatusFiltered(col.id);
-            const lingeringRefs = tasks.filter(
-              (t) => t.status === col.id && Boolean(t.codeReference?.todoId),
-            ).length;
-
-            return (
-              <div
-                key={col.id}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  if (draggedColumnRef.current) {
-                    setDragOverColumnId(col.id);
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (draggedColumnRef.current) {
-                    handleColumnDrop(col.id);
-                  } else {
-                    handleDrop(e, col.id);
-                  }
-                }}
-                onDragEnter={() => {
-                  dragOverTaskRef.current = null;
-                }}
-	                style={{
-	                  borderTop: `4px solid ${col.color}`,
-	                  ...(dragOverColumnId === col.id && draggedColumnRef.current ? { boxShadow: "0 0 0 2px var(--vscode-focusBorder)" } : {}),
-	                }}
-	                className="lynvo-column"
-	              >
-                {editingColId === col.id ? (
-                  <div style={{ display: "flex", gap: "5px", marginBottom: "15px", alignItems: "center", backgroundColor: "var(--vscode-editor-background)", padding: "8px", borderRadius: "6px", position: "sticky", top: "-12px", zIndex: 5, boxShadow: "0 8px 12px -10px rgba(0, 0, 0, 0.75)" }}>
-                    <button className="icon-btn" onClick={() => moveColumn(col.id, "left")}>{"<"}</button>
-                    <input type="color" value={editColColor} onChange={(e) => setEditColColor(e.target.value)} title={t("Pick column color")} />
-                    <input value={editColTitle} onChange={(e) => setEditColTitle(e.target.value)} style={{ flex: 1, padding: "4px", width: "100px" }} />
-                    <button className="icon-btn" onClick={() => moveColumn(col.id, "right")}>{">"}</button>
-                    <button className="icon-btn" onClick={saveEditColumn} title={t("Save")} aria-label={t("Save")} style={iconButtonStyle}><SaveIcon /></button>
-                    <button className="icon-btn" onClick={() => setEditingColId(null)}>X</button>
-                  </div>
-                ) : (
-	                  <div className="lynvo-column-header" draggable style={{ cursor: "grab" }} onDragStart={(e) => { if ((e.target as HTMLElement).closest("button, input, select, a")) { e.preventDefault(); return; } handleColumnDragStart(e, col.id); }} onDragEnd={handleColumnDragEnd}>
-	                    <h3 className="lynvo-column-title">
-	                      <span>{col.title}</span>
-	                      <span className="lynvo-count">{columnTasks.length}</span>
-	                    </h3>
-	                    <div style={{ display: "flex", gap: "5px", alignItems: "center" }}>
-                      <button type="button" className="icon-btn" onClick={() => openAddTaskForm(col.id)} title={t("Add task")} aria-label={t("Add task")} style={iconButtonStyle}><PlusIcon /></button>
-                      <button type="button" className="icon-btn" onClick={() => vscode.postMessage({ command: "clearColumnTasks", colId: col.id })} title={t("Remove all tasks")} aria-label={t("Remove all tasks")} style={iconButtonStyle}><BroomIcon /></button>
-                      <button type="button" className="icon-btn" onClick={cycleTaskView} title={t("Switch task view (currently {0})", taskView === "collapsed" ? t("Collapsed view") : taskView === "full" ? t("Full view") : t("Normal view"))} aria-label={t("Switch task view")} style={iconButtonStyle}><EyeIcon /></button>
-                      <span aria-hidden="true" style={{ width: "1px", height: "18px", margin: "0 3px", backgroundColor: "var(--lynvo-border, var(--vscode-panel-border, #3a3a3a))" }} />
-                      <button className="icon-btn" onClick={() => startEditingColumn(col)} title={t("Edit")} aria-label={t("Edit")} style={iconButtonStyle}><Decoration><EditIcon /></Decoration></button>
-                      <button className="icon-btn delete" onClick={() => vscode.postMessage({ command: "deleteColumn", colId: col.id })} title={t("Delete")} aria-label={t("Delete")} style={{ ...iconButtonStyle, color: "var(--vscode-errorForeground)" }}><DeleteIcon /></button>
-                    </div>
-                  </div>
-                )}
-
-                {isCompletionColumn(col.title) && lingeringRefs > 0 && (
-                  <div
-                    style={{
-                      marginBottom: "12px",
-                      padding: "8px 10px",
-                      borderRadius: "6px",
-                      border: "1px dashed var(--vscode-charts-yellow)",
-                      background: "var(--vscode-inputValidation-warningBackground, transparent)",
-                      fontSize: "11px",
-                      color: "var(--vscode-foreground)",
-                    }}
-                  >
-                    <div style={{ marginBottom: "6px" }}>
-                      {t("{0} task(s) in this column still link to a TODO in your code.", lingeringRefs)}
-                    </div>
-                    <button
-                      onClick={() =>
-                        vscode.postMessage({
-                          command: "removeCodeRefsForColumn",
-                          colId: col.id,
-                        })
-                      }
-                      title={t("Remove the whole TODO comment from your source files and unlink these tasks. The tasks stay on the board.")}
-                      style={{
-                        width: "100%",
-                        padding: "5px",
-                        cursor: "pointer",
-                        border: "1px solid var(--vscode-charts-yellow)",
-                        background: "transparent",
-                        color: "var(--vscode-foreground)",
-                        borderRadius: "4px",
-                        fontWeight: 600,
-                      }}
-                    >
-                      {t("Remove TODO comments?")}
-                    </button>
-                  </div>
-                )}
-
-                {columnTasks.map(renderTaskCard)}
-
-                {addingTaskColId === col.id && renderAddTaskForm()}
-              </div>
-            );
-          })}
-
-          {isAddingColumn && (
-            <div style={{ flex: "0 0 240px", display: "flex", justifyContent: "center", alignItems: "flex-start" }}>
-              <div ref={createColumnFormRef} style={{ width: "100%", backgroundColor: "var(--vscode-editor-inactiveSelectionBackground)", padding: "12px", borderRadius: "8px" }}>
-                <div style={{ display: "flex", gap: "10px", marginBottom: "10px" }}>
-                  <input type="color" value={newColColor} onChange={(e) => setNewColColor(e.target.value)} />
-                  <input autoFocus placeholder={t("Column Name")} value={newColTitle} onChange={(e) => setNewColTitle(e.target.value)} style={{ flex: 1, padding: "4px", minWidth: 0 }} />
-                </div>
-                <div style={{ display: "flex", gap: "5px" }}>
-                  <button onClick={() => setIsAddingColumn(false)} style={{ flex: 1 }}>{t("Cancel")}</button>
-                  <button onClick={submitNewColumn} style={{ flex: 1, backgroundColor: "var(--vscode-button-background)", color: "white", border: "none" }}>{t("Create")}</button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+      {boardData && currentView === "board" && renderBoardView()}
 
       {boardData && currentView === "table" && renderTableView()}
       {boardData && currentView === "map" && renderMapView()}
